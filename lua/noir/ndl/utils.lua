@@ -1,6 +1,5 @@
-﻿-- Walk a function's locals or upvalues via the given debug getter, returning a
--- {name = value} map and a positional {index = name} list. `getter` is
--- debug.getlocal or debug.getupvalue; both share this indexed-scan shape.
+﻿-- Returns a {name = value} map and a positional {index = name} list. `getter` is
+-- debug.getlocal or debug.getupvalue, which share this indexed-scan shape.
 local function collect(getter, func)
 	local values = {}
 	local namesOnly = {}

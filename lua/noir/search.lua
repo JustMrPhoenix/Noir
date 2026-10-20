@@ -1,10 +1,8 @@
 local Search = Noir.Search or {}
 Noir.Search = Search
 
--- Entity-search ergonomics reimplemented from the easylua library: the trace/
--- search vars, the "all"/"us"/... magic search tables, FindEntity, and the copy/
--- create helpers. We only want these parts, not the whole library, so they are
--- reproduced here. Credit to the easylua authors. Two upstreams:
+-- Entity-search ergonomics reimplemented from easylua -- we only want these parts,
+-- not the whole library. Credit to the easylua authors. Two upstreams:
 --   CapsAdmin's original:
 --     https://github.com/CapsAdmin/fast_addons/blob/master/lua/notagain/essential/libraries/easylua.lua
 --   Metastruct/luadev's newer version (source of humans/npcs/those/them/friends,
@@ -14,14 +12,11 @@ Noir.Search = Search
 ----------------------------------------------------------------------
 -- Comparison helpers
 ----------------------------------------------------------------------
--- `lb` is the caller-supplied lowercase fold of `b`. It's loop-invariant across an
--- entity scan, so callers fold it once (Noir.Utils.UTF8Lower) and pass it in rather
--- than re-folding the search string for every entity. Utils.UTF8Lower folds ASCII
--- *and* the UTF8 letters in its table, so non-ASCII nicks match without needing GLib.
+-- `lb` is a caller-supplied lowercase fold of `b`, loop-invariant across an entity
+-- scan, so callers fold once with Utils.UTF8Lower instead of per entity.
 local function compare(a, b, lb)
 	if a == b then return true end
 	if a:find(b, nil, true) then return true end
-	-- Case-insensitive pass.
 	lb = lb or Noir.Utils.UTF8Lower(b)
 	local la = Noir.Utils.UTF8Lower(a)
 	if la == lb then return true end
@@ -35,7 +30,6 @@ local function compareentity(ent, str, lstr)
 	return false
 end
 
--- Of the entities in `list`, the one nearest `point` (nil if the list is empty).
 local function nearest(list, point)
 	local best, bestDist
 	for _, ent in ipairs(list) do
@@ -51,20 +45,19 @@ end
 ----------------------------------------------------------------------
 -- Chained collections (a lightweight take on luadev's tinylua)
 --
--- Wrapping a list of entities returns a table keyed by entity. Indexing a method
--- name maps it over every entity and returns ANOTHER wrapped table, so calls
--- compose: `all:GetPos():Distance(here)`. Field assignment writes to every
--- entity; calling the wrapper invokes each stored function. Map/filter/set/get/
--- first/keys/errors take plain Lua functions -- we never compile strings. If the
--- real `tinylua` library is loaded we defer to it instead, which adds its string
--- lambda parser on top of the same surface.
+-- Wrapping a list of entities returns a table keyed by entity. Indexing a method name
+-- maps it over every entity and returns another wrapped table, so calls compose:
+-- `all:GetPos():Distance(here)`. Field assignment writes to every entity; calling the
+-- wrapper invokes each stored function. The map/filter/set/get/first/keys/errors
+-- helpers take plain Lua functions -- we never compile strings. Defers to the real
+-- `tinylua` when it's loaded, which adds a string lambda parser over the same surface.
 ----------------------------------------------------------------------
 local ChainMeta = {}
 local Helpers = {}
 local errorsOf = setmetatable({}, {__mode = "k"}) -- wrapped result -> per-entity errors
 
--- Re-key a raw list so the entity becomes its own key (matching tinylua); tables
--- that are already entity-keyed (results of a previous step) pass through.
+-- Re-key a raw list so the entity becomes its own key, matching tinylua. Already
+-- entity-keyed tables (results of a previous step) pass through.
 local function rekey(list)
 	local out = {}
 	for k, v in pairs(list) do
@@ -74,8 +67,7 @@ local function rekey(list)
 	return out
 end
 
--- Run `fn` for every (source, value) in the wrapped table, collecting into a
--- fresh wrapped table and stashing any per-entity error instead of aborting.
+-- Stashes any per-entity error rather than aborting the whole chain.
 local function performCall(wrapped, fn)
 	local results = {}
 	local errors = {}
@@ -125,7 +117,6 @@ function ChainMeta:__call(...)
 	end)
 end
 
--- Unwrap to a clean array of the values.
 function Helpers.get(self)
 	local out = {}
 	for _, v in pairs(self) do out[#out + 1] = v end
@@ -137,7 +128,6 @@ function Helpers.first(self)
 	return nil
 end
 
--- The source entities themselves, as a wrapped collection.
 function Helpers.keys(self)
 	return performCall(self, function(results, source) results[source] = source end)
 end
@@ -166,7 +156,7 @@ function Helpers.errors(self)
 	return errorsOf[self] or {}
 end
 
--- Wrap a collection for chaining. Prefers the real tinylua when present.
+-- Prefers the real tinylua when present.
 function Search.Wrap(collection)
 	if tinylua then return tinylua(collection) end
 	return setmetatable(rekey(collection), ChainMeta)
@@ -175,13 +165,10 @@ end
 ----------------------------------------------------------------------
 -- Magic search tables ("all", "us", ...)
 --
--- `func` is a predicate selecting which entities to gather (nil = every entity).
--- The result is a Search.Wrap'd collection, so it *is* a usable table by default
--- (iterate it, index it, assign to it) with the chain metatable already attached
--- -- method calls and field assignments fan out over the members, and calling it
--- (`all()`) returns the wrapped table too (ChainMeta:__call). The membership is a
--- snapshot taken when it's built (target-side, in Search.PopulateVars); entities
--- created/removed afterwards aren't reflected.
+-- `func` is a predicate selecting which entities to gather (nil = every entity). The
+-- result is a Search.Wrap'd collection, so it's a usable table in its own right with
+-- the chain metatable already attached. Membership is a snapshot taken when it's built
+-- in Search.PopulateVars -- entities created or removed afterwards aren't reflected.
 ----------------------------------------------------------------------
 function Search.CreateAllFunction(func)
 	local results = {}
@@ -195,10 +182,8 @@ end
 ----------------------------------------------------------------------
 -- copy / create
 ----------------------------------------------------------------------
--- `copy`: put a textual representation of a value on the runner's clipboard.
--- Clipboards are client-only, so when the code runs anywhere but the runner's
--- own client we ship the text to the runner over Noir's network and set it
--- there. The receive handler re-checks the source.
+-- Clipboards are client-only, so code running anywhere but the runner's own client
+-- ships the text to the runner and sets it there.
 function Search.CopyToClipboard(value, runner)
 	local text = isstring(value) and value or Noir.Format.FormatLong(value, 0, {full = true})
 	if CLIENT and runner == LocalPlayer() then
@@ -210,29 +195,22 @@ function Search.CopyToClipboard(value, runner)
 	return value
 end
 
--- A fire-and-forget one-shot channel: no reply, torn down right after the open.
 Noir.Network.ChannelHandlers["setClipboard"] = {
 	oneshot = true,
 	open = function(sender, channelId, data)
 		if not CLIENT then return end
-		-- Same trust check as running Lua: only the server (Entity(0)) or a superadmin
-		-- is allowed to drive our clipboard.
+		-- Same trust check as running Lua -- driving our clipboard is no less invasive.
 		local trusted = sender == Entity(0) or (IsValid(sender) and sender:IsPlayer() and sender:IsSuperAdmin())
 		if not trusted then return end
 		SetClipboardText(data.string)
 	end
 }
 
--- `create` (Noir.CreateEntity) and the SWEP/SENT authoring helpers live in
--- entity_create.lua now -- they are "create" helpers, not "search". PopulateVars
--- below still injects them into the run env as closures over `vars`.
-
 ----------------------------------------------------------------------
 -- FindEntity
 --
--- `vars` is the current run context's variable table -- easylua read these from
--- _G (it dumped vars into globals); Noir keeps them per-context, so we pass them
--- in instead. Defaults to an empty table so direct calls don't error.
+-- `vars` is the run context's variable table. easylua read these from _G; Noir keeps
+-- them per-context, so they're passed in instead.
 ----------------------------------------------------------------------
 function Search.FindEntity(str, vars)
 	vars = vars or {}
@@ -302,9 +280,8 @@ function Search.FindEntity(str, vars)
 		end
 	end
 
-	-- search in sensible order. The case-insensitive fold of the search string is
-	-- loop-invariant across every scan below, so compute it once and pass it into
-	-- compare/compareentity rather than re-folding per player/entity.
+	-- Searched in order of specificity. The fold is loop-invariant across every scan
+	-- below, so compute it once rather than re-folding per player/entity.
 	local lstr = Noir.Utils.UTF8Lower(str)
 
 	-- search exact
@@ -312,7 +289,7 @@ function Search.FindEntity(str, vars)
 		if ply:Nick() == str then return ply end
 	end
 
-	-- Search bots so we target those first
+	-- Bots first, so a bot named after a player doesn't lose to a partial match
 	for key, ply in pairs(player.GetBots()) do
 		if compare(ply:Nick(), str, lstr) then return ply end
 	end
@@ -328,7 +305,7 @@ function Search.FindEntity(str, vars)
 		if compare(ply:Nick():gsub("%^%d", ""), str, lstr) then return ply end
 	end
 
-	-- entity by name/model -- prefer the match closest to where the runner aims
+	-- By name/model, preferring the match closest to where the runner aims
 	local nameMatches = {}
 	for _, ent in pairs(ents.GetAll()) do
 		if compareentity(ent, str, lstr) then nameMatches[#nameMatches + 1] = ent end
@@ -340,17 +317,14 @@ function Search.FindEntity(str, vars)
 	end
 
 	do
-		-- class -- a trailing number (e.g. `prop_physics2`) selects which match.
-		-- Otherwise prefer the entity closest to where the runner aims, falling
-		-- back to a random match when there's no aim point.
+		-- By class, where a trailing number (`prop_physics2`) selects which match.
+		-- Otherwise nearest to the runner's aim, or random with no aim point.
 		local _str, idx = str:match("(.-)(%d+)$")
 		if idx then
 			idx = tonumber(idx)
 			str = _str
 		end
 
-		-- Re-fold only if the trailing selector number changed the string; otherwise
-		-- reuse the fold computed above.
 		local lclass = idx and Noir.Utils.UTF8Lower(str) or lstr
 		local found = {}
 		for _, ent in pairs(ents.GetAll()) do
@@ -364,13 +338,9 @@ function Search.FindEntity(str, vars)
 	end
 end
 
-----------------------------------------------------------------------
--- Populate a run context's vars with the magic search tables and helpers.
--- Called from Environment.UpdateUpvals (target-side) because these hold closures
--- /metatables that can't be networked. `runner` is the initiator (for `copy`).
-----------------------------------------------------------------------
+-- Called target-side from Environment.UpdateUpvals, because these hold closures and
+-- metatables that can't be networked. `runner` is the initiator, for `copy`.
 function Search.PopulateVars(vars, runner)
-	-- Player groups close over the networked `we`/`me`; the rest filter ents.GetAll().
 	vars.all = Search.CreateAllFunction(function(v) return v:IsPlayer() end)
 	vars.humans = Search.CreateAllFunction(function(v) return v:IsPlayer() and not v:IsBot() end)
 	vars.bots = Search.CreateAllFunction(function(v) return v:IsPlayer() and v:IsBot() end)
@@ -379,24 +349,20 @@ function Search.PopulateVars(vars, runner)
 	vars.us = Search.CreateAllFunction(function(v) return IsValid(v) and table.HasValue(vars.we or {}, v) end)
 	vars.them = Search.CreateAllFunction(function(v) return IsValid(v) and v ~= vars.me and table.HasValue(vars.we or {}, v) end)
 	vars.those = Search.CreateAllFunction(function(v) return vars.there ~= nil and IsValid(v) and v:GetPos():Distance(vars.there) <= 250 end)
-	-- `friends` relies on the clientside-only Player:GetFriendStatus (relative to
-	-- the local player). The nil-guard makes it a harmless empty set on the server.
+	-- GetFriendStatus is clientside-only; the nil-guard makes this an empty set on
+	-- the server rather than an error.
 	vars.friends = Search.CreateAllFunction(function(v)
 		return v:IsPlayer() and v.GetFriendStatus ~= nil and v:GetFriendStatus() == "friend"
 	end)
-	-- `these` -> everything constrained to `this`. Prefer the server-computed list
-	-- (vars.__constrained, set in Environment.UpdateVarsSV) so it stays accurate on
-	-- client targets; fall back to a live query on whatever realm the code runs in.
+	-- Everything constrained to `this`. The server-computed list is preferred so it
+	-- stays accurate on client targets, where the live query below can't work.
 	vars.these = Search.CreateAllFunction(function(v)
 		local list = vars.__constrained
-		-- constraint.GetAllConstrainedEntities is server-only; on a client target we
-		-- rely on the server-computed vars.__constrained and otherwise fall back empty.
 		if not list and IsValid(vars.this) and constraint.GetAllConstrainedEntities then
 			list = constraint.GetAllConstrainedEntities(vars.this)
 		end
 		return list ~= nil and table.HasValue(list, v) or false
 	end)
-	-- allof("npc_zombie") / allof(someEnt) -> all entities sharing that class.
 	vars.allof = function(class)
 		if IsEntity(class) and IsValid(class) then class = class:GetClass() end
 		return Search.CreateAllFunction(function(v) return v:GetClass() == class end)
@@ -404,8 +370,7 @@ function Search.PopulateVars(vars, runner)
 
 	vars.copy = function(value) return Search.CopyToClipboard(value, runner) end
 	vars.E = function(str) return Search.FindEntity(str, vars) end
-	-- create/SWEP/SENT authoring helpers (impl in entity_create.lua), bound to this
-	-- context's `vars` so they position/give relative to the runner.
+	-- Bound to this context's `vars` so they position and give relative to the runner.
 	vars.create = function(class, callback) return Noir.CreateEntity(class, vars, callback) end
 	vars.startswep = function(class) return Noir.StartWeapon(class, vars) end
 	vars.endswep = function(opts) return Noir.EndWeapon(vars, opts) end

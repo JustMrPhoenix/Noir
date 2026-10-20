@@ -2,10 +2,9 @@ local Editor = Noir.Editor or {}
 Noir.Editor = Editor
 Editor.Storage = Editor.Storage or {}
 
--- Seeded into a fresh install (no sessions.json) as the Welcome tab. Kept
--- standard-Lua-parseable: the in-editor luacheck can't lex GLua-only operators
--- (&&, ||, !=), so those are only mentioned in comments. The one lint warning
--- (unusedVariable) is deliberate -- it demos the squiggles.
+-- Seeded into a fresh install as the Welcome tab. Kept standard-Lua-parseable: the
+-- in-editor luacheck can't lex GLua-only operators, so those are only mentioned in
+-- comments. Its one lint warning is deliberate -- it demos the squiggles.
 local WELCOME_CODE = [=[-- Welcome to Noir!
 -- This tab is a quick tour of the editor. Press Ctrl+E (or use the Run menu)
 -- to run it on yourself -- the output lands in the Main Console tab.
@@ -75,9 +74,8 @@ function Editor.Storage.QueueSave()
 	Editor.MonacoPanel:GetSessions()
 end
 
--- Per-session fields that hold live VGUI panels / run channels and must never be
--- serialized -- each tab type rebuilds them on restore (see the Build loop in
--- frame.lua). Stripped from the saved copy below.
+-- Live VGUI panels and run channels, stripped from the saved copy below. Each tab
+-- type rebuilds them on restore.
 local TRANSIENT_SESSION_FIELDS = {"TabPanel", "ReplPanel", "DBPanel", "runChannels"}
 
 function Editor.Storage.SaveJS(jsSessionsData)
@@ -119,8 +117,7 @@ function Editor.Storage.LoadConfig()
 		Editor.Config = existing
 	else
 		Noir.Debug("config.json does not exist, creating new one")
-		-- Default to a roomy window (up to 1600x900), centered and clamped so it
-		-- still fits smaller resolutions with some breathing room.
+		-- Clamped so it still fits smaller resolutions with some breathing room.
 		local defaultW = math.min(1600, ScrW() - 160)
 		local defaultH = math.min(900, ScrH() - 160)
 		Editor.Config = {
@@ -144,10 +141,9 @@ function Editor.Storage.SaveConfig()
 	file.Write(Noir.STORAGE_PATH .. "config.json", util.TableToJSON(Editor.Config, Noir.DEBUG))
 end
 
--- First-run check, called from Noir.Load(). A missing config.json means Noir has
--- never run for this user (or noir_clearconfig just wiped everything), so create
--- the default config right away -- that's what makes the greeting one-shot -- and
--- tell the player in chat how to open the editor.
+-- A missing config.json means Noir has never run for this user, or noir_clearconfig
+-- just wiped everything. Writing the default config immediately is what makes the
+-- greeting one-shot.
 function Editor.Storage.FirstRunCheck()
 	if file.Exists(Noir.STORAGE_PATH .. "config.json", "DATA") then return end
 	Editor.Storage.LoadConfig()
@@ -160,12 +156,11 @@ function Editor.Storage.FirstRunCheck()
 	end
 
 	if IsValid(LocalPlayer()) then
-		-- Mid-session reset (noir_clearconfig): chat is usable right away.
+		-- Mid-session reset, so chat is usable right away.
 		greet()
 	else
-		-- Initial load: Noir.Load runs before the player is in-game, so a chat
-		-- message sent now would never be seen. Wait for the world, plus a beat
-		-- for the HUD to appear.
+		-- Noir.Load runs before the player is in-game, so a chat message sent now would
+		-- never be seen. Wait for the world, plus a beat for the HUD.
 		hook.Add("InitPostEntity", "NoirFirstRunGreeting", function()
 			hook.Remove("InitPostEntity", "NoirFirstRunGreeting")
 			timer.Simple(3, greet)
@@ -186,9 +181,8 @@ function Editor.Storage.LoadSessions()
 		Editor.Sessions = existing
 	else
 		Noir.Debug("sessions.json does not exist, creating new one")
-		-- Fresh start: Main Console as the first tab, the Welcome demo document as
-		-- the second. The console-restore path in frame.lua builds the REPL panel
-		-- for the console session just like any session loaded from sessions.json.
+		-- frame.lua's console-restore path builds the REPL panel for this session just
+		-- like any other loaded from sessions.json.
 		Editor.Sessions = {
 			{
 				name = "Main Console",
@@ -226,11 +220,9 @@ function Editor.Storage.SaveSessions()
 	file.Write(Noir.STORAGE_PATH .. "sessions.json", util.TableToJSON(Editor.Sessions, Noir.DEBUG))
 end
 
--- REPL command history, persisted per language so Lua and JS keep separate
--- histories that survive editor reloads and game restarts. Stored newest-first.
+-- REPL command history, stored newest-first and kept separately per language.
 local REPL_HISTORY_FILE = Noir.STORAGE_PATH .. "repl_history.json"
--- The REPL keeps a separate history per kind: JavaScript, SQL, and Lua (the
--- default for anything else).
+-- JavaScript, SQL, and Lua as the default for anything else.
 local function NormalizeReplLang(language)
 	if language == "javascript" then return "javascript" end
 	if language == "sql" then return "sql" end
@@ -251,8 +243,7 @@ function Editor.Storage.SaveReplHistory()
 	file.Write(REPL_HISTORY_FILE, util.TableToJSON(Editor.ReplHistory, Noir.DEBUG))
 end
 
--- Max entries kept per language; read live from the dashboard so limit changes
--- apply immediately.
+-- Read live from the dashboard so limit changes apply immediately.
 function Editor.Storage.GetReplHistoryLimit()
 	local limit = Noir.Dashboard and Noir.Dashboard.Get("Editor", "replHistoryLimit")
 	return isnumber(limit) and limit or 100
@@ -269,7 +260,7 @@ function Editor.Storage.AddReplHistory(language, code)
 	language = NormalizeReplLang(language)
 	local hist = Editor.ReplHistory[language] or {}
 	Editor.ReplHistory[language] = hist
-	-- Dedup: drop any prior identical entry so the newest use floats to the top.
+	-- Drop any prior identical entry so the newest use floats to the top.
 	for i = #hist, 1, -1 do
 		if hist[i] == code then table.remove(hist, i) end
 	end
@@ -280,8 +271,7 @@ function Editor.Storage.AddReplHistory(language, code)
 	Editor.Storage.SaveReplHistory()
 end
 
--- Wipe stored command history. Pass a language to clear just that kind (glua /
--- javascript / sql); omit it to clear every history. Returns how many entries went.
+-- Omit `language` to clear every history. Returns how many entries went.
 function Editor.Storage.ClearReplHistory(language)
 	local removed = 0
 	if language then
@@ -300,7 +290,6 @@ function Editor.Storage.ClearReplHistory(language)
 	return removed
 end
 
--- Trim every stored history down to the current limit (called when the limit changes).
 function Editor.Storage.TrimReplHistory()
 	local limit = Editor.Storage.GetReplHistoryLimit()
 	for _, hist in pairs(Editor.ReplHistory or {}) do

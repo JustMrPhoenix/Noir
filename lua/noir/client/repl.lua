@@ -1,32 +1,28 @@
 ﻿local PANEL = {}
 PANEL.Base = "EditablePanel"
 
--- Realm/sender colors for the console output prefix, so output reads distinctly
--- per source: SERVER blue, the local player green, any other client gold.
+-- Console prefix colors: SERVER blue, the local player green, any other client gold.
 local REALM_SERVER = Color(88, 160, 255)
 local REALM_SELF = Color(120, 200, 120)
 local REALM_CLIENT = Color(230, 185, 90)
 
--- Default body color for certain message kinds, keyed by the message name in OnMessage.
--- Applied to the whole body; MsgC still overrides per segment with its own colors. "ERROR"
--- is the synthetic name OnMessage gives a failed run; ErrorNoHalt is the captured function.
+-- Applied to the whole body, though MsgC still overrides per segment. "ERROR" is the
+-- synthetic name OnMessage gives a failed run; ErrorNoHalt is the captured function.
 local ERROR_COLOR = Color(235, 90, 90)
 local MESSAGE_COLORS = {
 	ERROR = ERROR_COLOR,
 	ErrorNoHalt = ERROR_COLOR,
 }
 
--- Label + color for the realm that produced a message (`sender` is the run's
--- responder: Entity(0) for the server, or a player). The local player reads as
--- "CLIENT" (mirroring "SERVER"); remote players show their name.
+-- The local player reads as "CLIENT", mirroring "SERVER"; remote players show their
+-- name.
 local function realmInfo(sender)
 	if sender == Entity(0) then return "SERVER", REALM_SERVER end
 	if sender == LocalPlayer() then return "CLIENT", REALM_SELF end
 	return sender:Nick(), REALM_CLIENT
 end
 
--- Ordered fixed targets that Tab cycles through in the REPL input (specific
--- players remain reachable only via the dropdown).
+-- What Tab cycles through; specific players stay reachable only via the dropdown.
 local CYCLE_TARGETS = {
 	{ label = "Run on self", target = "self", icon = "icon16/user.png" },
 	{ label = "Run on server", target = "server", icon = "icon16/server.png" },
@@ -34,7 +30,6 @@ local CYCLE_TARGETS = {
 	{ label = "Run on shared", target = "shared", icon = "icon16/world.png" },
 }
 
--- The REPL only evaluates Lua or JavaScript (unlike the editor's richer set).
 local LANGUAGE_CHOICES = {
 	{ "Lua", "glua" },
 	{ "JS", "javascript" },
@@ -45,8 +40,7 @@ for _, choice in ipairs(LANGUAGE_CHOICES) do
 end
 local LANGUAGE_COMBO_WIDTH = 70
 
--- In JS mode code runs locally in this console; the run target selector collapses
--- to a single entry (more JS targets may be added later).
+-- JS runs locally in this console, so the target selector collapses to one entry.
 local JS_TARGET_LABEL = "This console"
 local JS_TARGET_ICON = "icon16/application_xp_terminal.png"
 
@@ -59,8 +53,7 @@ function PANEL:Init()
 	self:SetPaintBackgroundEnabled(true)
 	local statusButton = self:Add("DButton")
 	statusButton:SetSkin("Noir")
-	-- Leave room on the left for the target combobox and on the right for the
-	-- language combobox (both floated in OnSizeChanged).
+	-- Room for the target and language comboboxes, both floated in OnSizeChanged.
 	statusButton:DockMargin(150, 0, LANGUAGE_COMBO_WIDTH + 15, 0)
 	statusButton:Dock(BOTTOM)
 	statusButton:SetHeight(20)
@@ -93,7 +86,6 @@ function PANEL:Init()
 		comboBox.Menu:Open(x, y, false, comboBox)
 	end
 
-	-- Bottom-right language selector, mirroring the editor's (monaco_panel.lua).
 	self.LanguageCombo = Noir.Utils.CreateLanguageCombo(self, LANGUAGE_CHOICES, function(langId)
 		if self.SuppressLangSelect then return end
 		self:SwitchLanguage(langId)
@@ -107,9 +99,8 @@ function PANEL:Init()
 	self.Actions = {}
 	self.Language = "glua"
 	self.HasOutput = false
-	-- id -> target for every run this panel started. Each run channel may keep
-	-- replying (hooks/timers), so we hold them all until the panel is removed, then
-	-- tear them down together.
+	-- Each run channel may keep replying from hooks and timers, so they're all held
+	-- until the panel is removed and torn down together.
 	self.ActiveChannels = {}
 end
 
@@ -143,7 +134,6 @@ function PANEL:FillMenu()
 	self.RunMenu = runMenu
 	self.TargetCombobox.Menu = runMenu
 	if self.Language == "javascript" then
-		-- JS runs in this console only; one target for now.
 		local option = runMenu:AddOption(JS_TARGET_LABEL, function() end)
 		option:SetIcon(JS_TARGET_ICON)
 		option:SetTextColor(Color(200, 200, 200))
@@ -162,14 +152,13 @@ function PANEL:FillMenu()
 		self:AddRunOption(v:Nick(), v, v:IsSuperAdmin() and "icon16/user_suit.png" or "icon16/user.png", runOnSubmenu)
 	end
 
-	-- SingleRealm panels (the SQL tab) target exactly one realm -- a query returning
-	-- rows only makes sense against a single database, so omit clients/shared.
+	-- A query returning rows only makes sense against one database, so the SQL tab
+	-- omits clients/shared.
 	if self.SingleRealm then return end
 	self:AddRunOption("Run on clients", "clients", "icon16/group.png")
 	self:AddRunOption("Run on shared", "shared", "icon16/world.png")
 end
 
--- Reflect the active language in the selector without triggering OnSelect.
 function PANEL:UpdateLanguageCombo(langId)
 	if not IsValid(self.LanguageCombo) then return end
 	self.SuppressLangSelect = true
@@ -177,7 +166,6 @@ function PANEL:UpdateLanguageCombo(langId)
 	self.SuppressLangSelect = false
 end
 
--- Show the current target (or "This console" in JS mode) in the combobox.
 function PANEL:UpdateTargetCombo()
 	if self.Language == "javascript" then
 		self.TargetCombobox:SetIcon(JS_TARGET_ICON)
@@ -188,22 +176,16 @@ function PANEL:UpdateTargetCombo()
 	end
 end
 
--- Switch the run target and refresh the combobox + autocomplete state. Shared
--- by the dropdown options and the Tab cycling.
 function PANEL:SetTarget(label, target, icon)
-	-- Every non-self target (server / shared / clients / a specific player) needs the
-	-- server to run Noir -- or a fallback runtime this client can speak (GCompute /
-	-- luadev). If neither is available (net string absent and no fallback), warn and
-	-- fall back to self rather than letting the run fail at send time. Keep the
-	-- persisted preference untouched so the choice restores on a Noir-capable server.
+	-- Every non-self target needs Noir on the server, or a fallback runtime this client
+	-- can speak. With neither, drop to self now rather than failing at send time --
+	-- leaving the persisted preference alone so it restores on a Noir-capable server.
 	local fellBack = false
 	if target ~= "self" and not Noir.Network.IsAvailable() then
 		local fallback, reason = Noir.RemoteFallback()
 		if fallback then
 			self:SetStatus("Server has no Noir - using " .. (fallback == Noir.GCompute and "GCompute" or "luadev") .. " fallback", Color(150, 100, 0), true)
 		else
-			-- `reason` says which way it failed: nothing available, or noir_fallback
-			-- pinning/disabling the one that would have been used.
 			self:SetStatus(Format("No remote runtime (%s) - falling back to self", reason), Color(150, 0, 0), true)
 			label, target, icon = "Run on self", "self", "icon16/user.png"
 			fellBack = true
@@ -223,17 +205,14 @@ function PANEL:SetTarget(label, target, icon)
 		self:RunJS(Noir.Autocomplete.GetJSWithState("Client", "replinterface"))
 	end
 
-	-- Persist the fixed string targets (self/server/shared/clients) so the choice
-	-- survives restarts. Specific players (Entity targets) are intentionally not
-	-- persisted, and a fallback-to-self must not clobber the saved preference.
+	-- Only the fixed string targets persist -- a specific player wouldn't be meaningful
+	-- next session, and a fallback-to-self must not clobber the saved preference.
 	if self.Session and isstring(target) and not fellBack then
 		self.Session.target = target
 		Noir.Editor.Storage.QueueSave()
 	end
 end
 
--- Restore a persisted fixed run target onto this panel. Unknown/absent values
--- (e.g. a previously selected player) are ignored.
 function PANEL:ApplyTarget(target)
 	if not target then return end
 	for _, t in ipairs(CYCLE_TARGETS) do
@@ -244,9 +223,8 @@ function PANEL:ApplyTarget(target)
 	end
 end
 
--- Advance the run target by `dir` (+1 / -1) through CYCLE_TARGETS, wrapping. A
--- non-cycle target (a specific player) is treated as index 0 so Tab lands on
--- the first fixed target.
+-- A non-cycle target (a specific player) counts as index 0, so Tab lands on the first
+-- fixed target.
 function PANEL:CycleTarget(dir)
 	if self.Language == "javascript" then return end
 	local idx = 0
@@ -296,9 +274,7 @@ function PANEL:SwitchLanguage(langId)
 		self.Language = langId
 		self.HasOutput = false
 		self:RunJS("replinterface.SetLanguage(%q)", langId)
-		-- Each language keeps its own history; swap to the new language's entries.
 		self:LoadHistory(langId)
-		-- Autocomplete data is GLua-specific; drop it for JS and restore it for Lua.
 		self:RunJS("replinterface.ResetAutocompletion()")
 		if langId == "glua" then
 			if self.Target == "server" then
@@ -311,8 +287,6 @@ function PANEL:SwitchLanguage(langId)
 		end
 
 		self:UpdateLanguageCombo(langId)
-		-- Collapse the target selector to "This console" for JS, or restore the
-		-- Lua run target when switching back.
 		self:UpdateTargetCombo()
 		if self.Session then
 			self.Session.language = langId
@@ -337,24 +311,22 @@ function PANEL:RunJSCode(code)
 	self:UpdateCOH()
 end
 
--- Mirror the Lua REPL's `--[[identifier: type]] value` output format so JS runs read
--- the same way, including which run produced each console.log/warn/error line.
+-- Mirrors the Lua REPL's `--[[identifier: type]] value` format so JS runs read the
+-- same way.
 function PANEL:JS_OnJSResult(identifier, kind, text)
-	-- A JS eval emits exactly one terminal result ("return" on success, uppercase
-	-- "ERROR" on throw); console.log/warn/error ("error" lowercase) are interim
-	-- output. Only the terminal result is the answer that closes the input's fold.
+	-- A JS eval emits exactly one terminal result -- "return", or uppercase "ERROR" on
+	-- throw. Lowercase "error" is interim console output, not the answer.
 	local isRunResult = kind == "return" or kind == "ERROR"
 	if kind == "return" then
 		self:SetStatus("Ran (JS)", Color(0, 150, 0), true)
 		self:UpdateCOH()
-		-- Nothing to display for an undefined result, but still close the fold once.
 		if text == "undefined" then return self:AppendAnswer("") end
 	elseif kind == "ERROR" or kind == "error" then
 		self:SetStatus("Error (JS)", Color(150, 0, 0), true)
 	end
 
 	if string.find(text, "\n") then text = "\n" .. text end
-	-- JS console pane -- use a JS block comment for the label, not Lua's --[[ ]].
+	-- A JS block comment for the label, not Lua's --[[ ]].
 	local formatted = Format("/* %-13s: %s */ %s", identifier, kind, text)
 	if isRunResult then
 		self:AppendAnswer(formatted)
@@ -363,14 +335,12 @@ function PANEL:JS_OnJSResult(identifier, kind, text)
 	end
 end
 
--- Push the persisted, per-language command history into the frontend so Up/Arrow
--- and reverse-search see prior sessions' commands. Guarded so it's a no-op on
--- older frontend builds that lack SetHistory.
+-- Guarded so it's a no-op on older frontend builds that lack SetHistory.
 function PANEL:LoadHistory(language)
 	if not self.Ready then return end
 	local history = Noir.Editor.Storage.GetReplHistory(language or self.Language)
-	-- util.TableToJSON encodes an empty table as `{}` (an object); force `[]` so the
-	-- frontend's array indexing stays valid when there's no history yet.
+	-- util.TableToJSON encodes an empty table as an object, which would break the
+	-- frontend's array indexing.
 	local json = #history > 0 and util.TableToJSON(history) or "[]"
 	self:RunJS("if (window.replinterface && replinterface.SetHistory) replinterface.SetHistory(%s)", json)
 end
@@ -431,16 +401,15 @@ end
 
 function PANEL:JS_OnReady()
 	self:RunJS(Noir.Autocomplete.GetJSWithState("Client", "replinterface"))
-	-- Turn `@path/to/file.lua` references in REPL output into clickable links, but
-	-- only once we confirm each file exists (OnFileExistsRequest, cached JS-side).
+	-- `@path/to/file.lua` references become links, but only once the file is confirmed
+	-- to exist via OnFileExistsRequest.
 	self:RunJS("replinterface.EnableLinkValidation()")
 	Noir.Editor.RegisterActions(self)
 	self:SetStatus("Ready", Color(0, 150, 0))
 	self.Ready = true
 	self:LoadHistory()
-	-- SetAlpha may have run before the page was ready (JS skipped); apply it now.
+	-- SetAlpha may have run before the page was ready, in which case the JS was skipped.
 	if self.PanelAlpha then self:SetAlpha(self.PanelAlpha) end
-	-- Flush any text that was buffered before the HTML was ready
 	if self.TextBuffer then
 		for _, entry in ipairs(self.TextBuffer) do
 			if entry.colored then
@@ -454,16 +423,13 @@ function PANEL:JS_OnReady()
 	end
 
 	self.StatusButton.DoClick = function() end
-	-- Request focus now that the HTML panel is ready
 	if self:IsVisible() then self:RequestFocus() end
 	if self.OnReady then self:OnReady() end
 end
 
 function PANEL:OnCode(code)
-	-- Each submission opens one fold on the frontend; its result closes it.
 	self.AnswerPending = true
-	-- Persist the raw submission (before any `return` rewrite) so it can be
-	-- restored into the history of the matching language next session.
+	-- The raw submission, before any `return` rewrite.
 	Noir.Editor.Storage.AddReplHistory(self.Language, code)
 	if self.Language == "javascript" then return self:RunJSCode(code) end
 	local returnCode = "return " .. code
@@ -493,8 +459,7 @@ function PANEL:OnCode(code)
 		Noir.Utils.ForwardPanelMessage(self, self.Target, identifier, ...)
 	end, id)
 
-	-- Remote run: show an in-flight "Sending to ..." indicator (with the fallback
-	-- suffix) until the first reply replaces it. Self runs resolve locally and instantly.
+	-- Self runs resolve instantly, so only a remote one needs an in-flight indicator.
 	if self.Target ~= "self" then
 		self:SetStatus(
 			Format("Sending to %s...%s", Noir.TargetLabel(self.Target), Noir.RemoteFallbackSuffix(self.Target)),
@@ -505,7 +470,6 @@ function PANEL:OnCode(code)
 	local succ, err = pcall(Noir.SendCode, code, self.Target, identifier, id)
 	if not succ then
 		self:SetStatus(Format("Error: %s", err), Color(150, 0, 0), true)
-		-- No run result will arrive; this failure is the command's answer.
 		self:AppendAnswer(Format("--[[Could not run code: %s]]", err))
 	end
 
@@ -541,8 +505,8 @@ function PANEL:OnMessage(target, replName, sender, channelId, message, messageBo
 	local isRunResult = message == "run"
 	if isRunResult then
 		local done, returns, ok = Noir.Environment.DecodeRunResult(messageBody)
-		-- A "run" frame is always JSON; a decode failure means a corrupt/hostile
-		-- frame, so surface it rather than feeding nil into string.find below.
+		-- A "run" frame is always JSON, so a decode failure means a corrupt or hostile
+		-- frame -- surface it rather than feeding nil into string.find below.
 		if not ok then
 			message, messageBody = "ERROR", "-- malformed run result"
 		else
@@ -552,9 +516,8 @@ function PANEL:OnMessage(target, replName, sender, channelId, message, messageBo
 		end
 	end
 
-	-- Always tag output with a colored realm indicator so you can tell which realm
-	-- produced each line: "SELF" for a self run, otherwise SERVER / CLIENT / a
-	-- remote player's name per the sender.
+	-- Every line is tagged with the realm that produced it: "SELF" for a self run,
+	-- otherwise SERVER / CLIENT / a remote player's name.
 	local realmName, realmColor
 	if target == "self" then
 		realmName, realmColor = "SELF", REALM_SELF
@@ -562,16 +525,14 @@ function PANEL:OnMessage(target, replName, sender, channelId, message, messageBo
 		realmName, realmColor = realmInfo(sender)
 	end
 
-	-- Captured console functions (print/Msg/MsgC/...) arrive as a color-aware segment list
-	-- so MsgC renders in its real colors and strings aren't quoted. The realm prefix ends
-	-- with `false` (reset), so the message's own colors start from the default and each
-	-- Color paints the following text just like the engine.
+	-- Captured console functions arrive as a color-aware segment list so MsgC keeps its
+	-- real colors and strings aren't quoted. The realm prefix ends with a `false` reset,
+	-- so the message's own colors start from the default.
 	if not isRunResult and Noir.Format.MessageFuncSet[message] then
 		local decoded = Noir.Format.DecodeMsgSegments(messageBody)
 		if decoded then
-			-- "code" is a verbatim Lua code/result block (e.g. GCompute's decompiled
-			-- function or table dump): render it raw, with no realm prefix, so it reads
-			-- as clean code. Everything else gets the "--[[repl : realm : msg]]" prefix.
+			-- A verbatim Lua block (a decompiled function, a table dump) renders raw with
+			-- no realm prefix so it reads as clean code.
 			local segments = {}
 			if message ~= "code" then
 				segments = {
@@ -580,8 +541,7 @@ function PANEL:OnMessage(target, replName, sender, channelId, message, messageBo
 					Format(" : %s]] ", message),
 				}
 
-				-- Tint the whole body (e.g. ErrorNoHalt red); MsgC's own color segments
-				-- below still override it wherever it sets one.
+				-- MsgC's own color segments below still override this wherever it sets one.
 				local bodyColor = MESSAGE_COLORS[message]
 				if bodyColor then segments[#segments + 1] = bodyColor end
 			end
@@ -600,11 +560,11 @@ function PANEL:OnMessage(target, replName, sender, channelId, message, messageBo
 
 	if string.find(messageBody, "\n") then messageBody = "\n" .. messageBody end
 
-	-- The run result of a command typed into this panel is its answer; script
-	-- output and results relayed from editor runs are plain output.
+	-- Only a command typed into this panel produces an answer; relayed editor-run
+	-- output is plain output.
 	local isAnswer = isRunResult and channelId == self.lastChannel
-	-- Colored body (e.g. a failed run's "ERROR") is emitted as its own segment so the
-	-- realm prefix keeps its normal coloring; uncolored kinds stay default.
+	-- A colored body goes out as its own segment so the realm prefix keeps its own
+	-- coloring.
 	local bodyColor = MESSAGE_COLORS[message]
 	local segments = {
 		Format("--[[%-13s: ", replName),
@@ -617,9 +577,8 @@ function PANEL:OnMessage(target, replName, sender, channelId, message, messageBo
 	if isAnswer then self:AppendColoredAnswer(segments) else self:AppendColored(segments) end
 end
 
--- isReplAnswer marks `text` as the result of a submitted REPL command so the
--- frontend closes that input's collapsible fold. Leave it nil/false for all other
--- console output (print/Msg capture, editor-run output, diagnostics).
+-- isReplAnswer closes the submitted input's collapsible fold on the frontend. Leave
+-- it unset for all other console output.
 function PANEL:AppendText(text, isReplAnswer)
 	self.HasOutput = true
 	if not self.Ready then
@@ -631,19 +590,16 @@ function PANEL:AppendText(text, isReplAnswer)
 	self:RunJS("replinterface.AddText(\"%s\", %s)", text:JavascriptSafe(), isReplAnswer and "true" or "false")
 end
 
--- Emit `text` as the current command's answer (closing its REPL fold) if one is
--- still pending, otherwise as plain output. Guarantees exactly one answer per
--- submitted command even when several results (or none) come back.
+-- Guarantees exactly one answer per submitted command, even when several results --
+-- or none -- come back.
 function PANEL:AppendAnswer(text)
 	local isReplAnswer = self.AnswerPending or false
 	self.AnswerPending = false
 	self:AppendText(text, isReplAnswer)
 end
 
--- Encode a segment list (each item a Color, a string, or false=reset) as the
--- argument stream for replinterface.AddColoredText, then dispatch. The trailing
--- boolean is isReplAnswer (frontend pops it) so a colored answer folds like a
--- plain one. Called only once the HTML is ready.
+-- `segments` items are a Color, a string, or false to reset. The trailing boolean is
+-- isReplAnswer, which the frontend pops, so a colored answer folds like a plain one.
 function PANEL:RunColoredJS(segments, isReplAnswer)
 	local parts = {}
 	for _, seg in ipairs(segments) do
@@ -660,8 +616,7 @@ function PANEL:RunColoredJS(segments, isReplAnswer)
 	self.HTMLPanel:RunJavascript(Format("replinterface.AddColoredText(%s)", table.concat(parts, ",")))
 end
 
--- Colored counterpart to AppendText: `segments` is a MsgC-style list (colors
--- paint following strings, false resets). Buffered until the HTML is ready.
+-- Colored counterpart to AppendText, buffered until the HTML is ready.
 function PANEL:AppendColored(segments, isReplAnswer)
 	self.HasOutput = true
 	if not self.Ready then
@@ -673,8 +628,7 @@ function PANEL:AppendColored(segments, isReplAnswer)
 	self:RunColoredJS(segments, isReplAnswer)
 end
 
--- Colored counterpart to AppendAnswer: emits `segments` as the current command's
--- answer (closing its fold) if one is pending, otherwise as plain output.
+-- Colored counterpart to AppendAnswer.
 function PANEL:AppendColoredAnswer(segments)
 	local isReplAnswer = self.AnswerPending or false
 	self.AnswerPending = false
@@ -702,16 +656,12 @@ function PANEL:SetupHTML()
 	self:AddJSCallback("OnFileExistsRequest")
 end
 
--- Monaco asks whether a file reference points at a real file; answer async so it
--- can decide whether to make the reference clickable.
 function PANEL:JS_OnFileExistsRequest(path, requestId)
 	self:RunJS("replinterface.ProvideFileExists(%d, %s)", requestId, Noir.Utils.FileReadable("GAME", path) and "true" or "false")
 end
 
--- A repl panel shares the single global COH title. Only the panel of the active tab
--- (or a standalone repl window that isn't a tab at all) may write it, so a background
--- console -- e.g. the Main Console receiving an editor run's output -- can't clobber
--- the active tab's COH.
+-- The COH title is a single global, so only the active tab's panel may write it --
+-- otherwise a background console receiving an editor run's output clobbers it.
 function PANEL:OwnsCOH()
 	local Editor = Noir.Editor
 	if not Editor then return true end
@@ -719,25 +669,21 @@ function PANEL:OwnsCOH()
 		local rp = s.ReplPanel or (s.DBPanel and s.DBPanel.ReplPanel)
 		if rp == self then return s == Editor.ActiveSession end
 	end
-	return true -- not a tab panel (standalone repl window) -> owns its own COH
+	return true -- a standalone repl window owns its own COH
 end
 
 function PANEL:UpdateCOH()
 	if not coh then return end
 	if not self:OwnsCOH() then return end
-	-- Strip the "[via GCompute]"/"[via luadev]" fallback suffix from the console
-	-- header title -- it belongs on the bottom status line, not the COH title.
+	-- The fallback suffix belongs on the bottom status line, not the COH title.
 	local status = (self.status or "Status uknown"):gsub("%s*%[via [^%]]+%]$", "")
 	local cohText = Format("%d repls so far\n%s", self.ReplCounter or 0, status)
 	coh.SendTypedMessage(Noir.Utils.CenterCOHTitle(cohText, "[Noir Console]"))
 end
 
--- Register as VGUI component for use in editor tabs
 vgui.Register("NoirReplPanel", PANEL, "EditablePanel")
--- Show the main console tab in the editor (replaces separate REPL window)
 function Noir.ShowRepl()
 	if coh then coh.StartChat() end
-	-- Open the editor if not already open, then show main console
 	Noir.Editor.Show()
 	Noir.Editor.ShowMainConsole()
 end

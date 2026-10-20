@@ -19,12 +19,11 @@ local blacklistedTypes = {
 	["proto"] = true
 }
 
--- Console message-emitting functions Noir detours from a run (see Environment.MessageFuncs).
--- Declared here (shared, and output_format loads before environment) so BOTH the sender-side
--- segment encoder and the console renderer recognise these message names by the same set --
--- including PrintMessage, which is server-only in the detour list but can still arrive at a
--- client console from a server run. Gating on the message NAME (not on a `.args` field) keeps
--- run return values that happen to contain an `args` key from being mis-encoded.
+-- Console functions Noir detours from a run. Declared here so the sender-side segment
+-- encoder and the console renderer share one set -- including PrintMessage, which is
+-- server-only in the detour list but still reaches a client console from a server run.
+-- Gating on the message NAME rather than an `args` field keeps run return values that
+-- happen to hold an `args` key from being mis-encoded.
 Format.MessageFuncSet = {
 	print = true,
 	Msg = true,
@@ -33,16 +32,14 @@ Format.MessageFuncSet = {
 	MsgAll = true,
 	ErrorNoHalt = true,
 	PrintMessage = true,
-	-- A colored code/result block rendered verbatim WITHOUT the console's realm
-	-- prefix (see repl OnMessage). Used by the GCompute fallback for output that is
-	-- Lua code/result (its first line is a "--" comment) rather than raw console text.
+	-- Rendered verbatim, without the console's realm prefix. Used by the GCompute
+	-- fallback for output that is Lua code rather than raw console text.
 	code = true,
 }
 
--- Output shape per function, mirroring the real GMod calls: how args are joined. Only MsgC
--- colorises (a Color arg paints the strings after it, exactly like the engine). Anything not
--- listed falls back to no separator. Trailing newlines are stripped in FormatMsgSegments --
--- the console already puts each call on its own line.
+-- How each function joins its args, mirroring the real GMod calls. Only MsgC colorises,
+-- where a Color arg paints the strings after it exactly like the engine does. Anything
+-- unlisted falls back to no separator.
 local MSG_SHAPE = {
 	print = {sep = "\t"},
 	MsgN = {sep = ""},
@@ -54,8 +51,8 @@ local MSG_SHAPE = {
 	code = {sep = "", color = true},
 }
 
--- Format a number for a vector/angle component: keep up to 3 decimals but strip
--- trailing zeros so whole numbers stay clean and fractional values aren't lost.
+-- Up to 3 decimals, trailing zeros stripped, so whole numbers stay clean without
+-- losing fractional values.
 local function fmtNum(n)
 	if n == math.floor(n) then return fmt("%i", n) end
 	local s = fmt("%.3f", n)
@@ -63,12 +60,9 @@ local function fmtNum(n)
 	return s
 end
 
--- A comparator that never errors on non-comparable operands. GMod's SortedPairs /
--- SortedPairsByValue do a raw `a < b`, which throws ("attempt to compare two
--- userdata values" / "compare number with string") the moment a table is keyed by
--- (or holds) entities, or mixes key/value types -- both common for run results. We
--- order by type name first, then `<` for the comparable primitives, else by string
--- form, so any value set sorts deterministically without blowing up the whole run.
+-- GMod's SortedPairs does a raw `a < b`, which throws the moment a table is keyed by
+-- entities or mixes key types -- both common in run results. Order by type name first,
+-- then `<` for comparable primitives, else by string form.
 local function safeLess(a, b)
 	local ta, tb = type(a), type(b)
 	if ta ~= tb then return ta < tb end
@@ -116,9 +110,8 @@ local function formatSource(shortSrc, lineStart, lineEnd)
 	return fmt("@%s:%d-%d", shortSrc, lineStart, lineEnd)
 end
 
--- Ordered list of a function's local/parameter names, via debug.getlocal (which
--- enumerates in declaration order, so leading entries are the parameters). Only the
--- names are needed here, so we don't build a name->value map.
+-- debug.getlocal enumerates in declaration order, so the leading entries are the
+-- function's parameters.
 local function getLocalNames(func)
 	local names = {}
 	local i = 1
@@ -135,8 +128,6 @@ function Format.DecompileFunc(func, level, doFull)
 	level = level or 0
 	local levelIndent = string.rep("    ", level)
 	local debugInfo = debug.getinfo(func)
-	-- Reconstruct readable pseudo-Lua; falls back internally to an annotated
-	-- listing per function when structuring is not possible.
 	local src, decErr = jit.decompiler2.decompile(func, {indent = levelIndent, indentUnit = "    ", formatValue = Format.FormatShort})
 	if not src then
 		src = fmt("%sfunction() --[[ cannot decompile: %s ]] end", levelIndent, tostring(decErr))
@@ -150,8 +141,7 @@ function Format.DecompileFunc(func, level, doFull)
 	return src, formatSource(debugInfo.short_src, debugInfo.linedefined, debugInfo.lastlinedefined)
 end
 
--- Raw bytecode listing only, with no structural reconstruction. The always-available
--- final fallback in the source-resolution chain, used when decompilation is disabled.
+-- The always-available final fallback, used when decompilation is disabled.
 function Format.DisassembleFunc(func, level)
 	level = level or 0
 	local levelIndent = string.rep("    ", level)
@@ -162,15 +152,11 @@ function Format.DisassembleFunc(func, level)
 	return fmt("%sfunction() --[[ bytecode:\n%s\n%s]] end", levelIndent, listing, levelIndent)
 end
 
--- Resolve a Lua function's displayed body per the configured source-resolution chain,
--- trying the highest-priority enabled method first and falling back when a method is
--- disabled or unavailable:
+-- Resolve a function's displayed body, highest-priority enabled method first:
 --   1. read from local file  (opts.funcSourceLocalFile, default off)
 --   2. decompile bytecode    (opts.funcSourceDecompile, default on)
---   3. disassemble bytecode  (always available -- the final fallback)
--- (A fourth method -- retrieving the source from the server -- is not implemented yet.)
--- Settings ride to the target realm in the run data (see Noir.SendCode). Returns
--- (bodyText, sourceRef).
+--   3. disassemble bytecode  (always available)
+-- Retrieving source from the server is not implemented yet. Returns (body, sourceRef).
 function Format.ResolveFuncSource(func, level, opts)
 	opts = opts or {}
 	level = level or 0
@@ -178,13 +164,11 @@ function Format.ResolveFuncSource(func, level, opts)
 	local debugInfo = debug.getinfo(func)
 	local sourceRef = formatSource(debugInfo.short_src, debugInfo.linedefined, debugInfo.lastlinedefined)
 
-	-- 1) Read the definition straight from the on-disk source file.
 	if opts.funcSourceLocalFile then
 		local fullpath = debugInfo.short_src
 		if file.Exists(fullpath, "GAME") then
 			local lines = string.Split(file.Read(fullpath, "GAME"), "\n")
-			-- Only trust the file when it actually spans the whole definition; otherwise
-			-- fall through to decompile/disassemble.
+			-- Only trust the file when it spans the whole definition.
 			if debugInfo.lastlinedefined <= #lines then
 				local info = sourceRef
 				if debugInfo.source ~= "@" .. debugInfo.short_src then
@@ -201,8 +185,6 @@ function Format.ResolveFuncSource(func, level, opts)
 		end
 	end
 
-	-- 2) Reconstruct pseudo-Lua from bytecode (with 3 appended under --full), or
-	-- 3) fall back to a raw disassembly listing when decompilation is disabled.
 	if opts.funcSourceDecompile == false then
 		return Format.DisassembleFunc(func, level), sourceRef
 	end
@@ -210,10 +192,9 @@ function Format.ResolveFuncSource(func, level, opts)
 	return Format.DecompileFunc(func, level, opts.full)
 end
 
--- maxLen (optional): cap on how many characters of a string value are escaped/shown.
--- Escaping runs a per-character gsub, so without a cap a huge string (e.g. an embedded
--- HTML/JS blob) makes this O(size) and can hang the caller. Callers that walk arbitrary
--- values (deep find) pass a small cap; normal callers omit it for the full string.
+-- `maxLen` caps how much of a string is escaped. Escaping is a per-character gsub, so
+-- an uncapped multi-MB value (an embedded HTML blob, say) can hang the caller; callers
+-- that walk arbitrary values pass a small cap.
 function Format.FormatShort(val, maxLen)
 	local valType = type(val)
 	if blacklistedTypes[valType] then return tostring(val) end
@@ -269,17 +250,14 @@ function Format.FormatShort(val, maxLen)
 	end
 end
 
--- Builds the per-node matcher for a deep find. Returns `record, funcReason`:
--- record(keyStr, k, v) -> {line, ...}|nil produces 0..2 result lines for one key/value
--- pair (a key/value match line and/or a function-body match line -- both can fire for the
--- same pair when a matching key holds a function whose body also matches). funcReason(fn)
--- searches a Lua function's bytecode string constants plus upvalue names/values and
--- parameter names (no full decompilation) and returns a short description, or nil.
--- opts.findKeys / opts.findValues / opts.findFuncs select what to match; opts.findInsensitive
--- lowercases both the term and the candidate. opts.findPattern treats the term as a Lua
--- pattern instead of a plain substring (case-insensitive here just lowercases both, so
--- uppercase pattern classes like %u/%A keep their meaning against the lowered subject).
--- Callers validate the pattern up front (Format.DeepFind / DeepFindAsync).
+-- Builds the per-node matcher for a deep find, returning `record, funcReason`. record
+-- produces 0..2 lines per key/value pair -- both fire when a matching key holds a
+-- function whose body also matches. funcReason searches a function's bytecode string
+-- constants, upvalue names/values and parameter names, without decompiling.
+--
+-- Case-insensitive pattern mode lowercases term and subject rather than the pattern
+-- itself, so uppercase classes like %u/%A keep their meaning. Callers validate the
+-- pattern up front.
 function Format.MakeFindMatcher(opts)
 	local insensitive = opts.findInsensitive
 	local searchKeys = opts.findKeys
@@ -288,10 +266,9 @@ function Format.MakeFindMatcher(opts)
 	local plain = not opts.findPattern
 	local scanLimit = Format.FIND_SCAN_LIMIT
 	local term = insensitive and string.lower(opts.find) or opts.find
-	-- Only strings and numbers are matched. We deliberately do NOT tostring arbitrary
-	-- objects: a value in _G can be a multi-MB string, or an entity/userdata whose
-	-- __tostring is slow or non-terminating -- either would hang the whole walk (this is
-	-- what could freeze the game). Strings are also capped to scanLimit chars.
+	-- Only strings and numbers, never a tostring of an arbitrary object: a value in _G
+	-- can be a multi-MB string, or userdata whose __tostring is slow or non-terminating,
+	-- and either would hang the whole walk.
 	local function matches(x)
 		local s
 		if isstring(x) then
@@ -330,10 +307,8 @@ function Format.MakeFindMatcher(opts)
 		return #hits > 0 and table.concat(hits, ", ") or nil
 	end
 
-	-- Cheap per-pair match test -- NO access-path string is built here. Returns a small
-	-- descriptor (or nil) so the walk can build the (relatively expensive) keyStr only when
-	-- there is actually something to report. Tables are recursed into, not value-matched;
-	-- functions go through funcReason.
+	-- Deliberately builds no access-path string: returning a descriptor lets the walk
+	-- defer the expensive keyStr until there's something to report.
 	local function test(k, v)
 		local key = searchKeys and matches(k) or false
 		local val = searchValues and not istable(v) and not isfunction(v) and matches(v) or false
@@ -342,7 +317,6 @@ function Format.MakeFindMatcher(opts)
 		if key or val or reason then return {key = key, val = val, reason = reason} end
 	end
 
-	-- Build the result line(s) for a confirmed match (this is where FormatShort runs).
 	-- The preview cap keeps escaping a matched multi-MB string from hanging here.
 	local preview = Format.FIND_PREVIEW_LEN
 	local function render(keyStr, v, desc)
@@ -365,7 +339,6 @@ function Format.MakeFindMatcher(opts)
 	return test, render, funcReason
 end
 
--- Assembles the "-- N matches for ..." header describing a find's scope/result count.
 function Format.FindHeader(opts, count, truncated, max)
 	local scopes = {}
 	if opts.findKeys then scopes[#scopes + 1] = "keys" end
@@ -383,8 +356,7 @@ function Format.FindHeader(opts, count, truncated, max)
 	return header
 end
 
--- Assembles the final find output string (header + one line per match). `elapsed`
--- (seconds), when given, is appended to the header so completed async walks report timing.
+-- `elapsed` seconds, when given, is appended to the header so async walks report timing.
 local function findText(opts, results, truncated, max, elapsed)
 	local header = Format.FindHeader(opts, #results, truncated, max)
 	if elapsed then header = header .. fmt(" (took %.2fs)", elapsed) end
@@ -392,33 +364,30 @@ local function findText(opts, results, truncated, max, elapsed)
 	return header .. "\n" .. table.concat(results, "\n")
 end
 
--- Keys we match but don't recurse into: self-referential / duplicate-heavy globals and
--- metatable __index chains (mirrors Facepunch's developer_functions lua_find). Skipping
--- descent cuts both walk time and noise; the key itself is still matched. FIND_MAX_DEPTH
--- caps recursion so an adversarial deep chain can't overflow the Lua call stack.
+-- Matched but not recursed into: self-referential and duplicate-heavy globals plus
+-- metatable __index chains, mirroring Facepunch's lua_find. Skipping descent cuts walk
+-- time and noise. FIND_MAX_DEPTH keeps a deep chain from overflowing the Lua stack.
 Format.FIND_SKIP_KEYS = {_G = true, _R = true, _M = true, _E = true, _LOADED = true, __index = true}
 Format.FIND_MAX_DEPTH = 100
--- Bounds so a single pathological value can't hang the walk: _G holds multi-MB strings
--- (embedded HTML/JS, caches). SCAN_LIMIT caps how much of a candidate string we match
--- against; PREVIEW_LEN caps how much of a matched string we escape+show.
+-- _G holds multi-MB strings (embedded HTML, caches). SCAN_LIMIT caps how much of a
+-- candidate is matched against; PREVIEW_LEN caps how much of a match is escaped+shown.
 Format.FIND_SCAN_LIMIT = 8192
 Format.FIND_PREVIEW_LEN = 160
 local function findSkip(k) return Format.FIND_SKIP_KEYS[k] == true end
 
--- Builds a value's access path: a dotted path for safe string keys, else a bracketed
--- FormatShort of the key. Shared by the sync + async walks; only called on a match or a
--- recurse (never per non-matching leaf), so its cost stays off the hot path.
+-- A dotted path for safe string keys, else a bracketed FormatShort. Only called on a
+-- match or a recurse, never per non-matching leaf, so its cost stays off the hot path.
 function Format.FindKeyStr(path, k)
 	if isstring(k) and Noir.Utils.IsSafeKey(k) then
 		return path == "" and k or (path .. "." .. k)
 	end
 
-	-- Cap: a key can itself be a huge string, whose escaping would otherwise hang here.
+	-- A key can itself be a huge string, whose escaping would otherwise hang here.
 	return path .. fmt("[%s]", Format.FormatShort(k, Format.FIND_PREVIEW_LEN))
 end
 
--- For a pattern find, returns an error header if the Lua pattern is malformed (so we fail
--- with a clear message instead of erroring on every candidate mid-walk), else nil.
+-- Checked up front so a malformed pattern fails with one clear message instead of
+-- erroring on every candidate mid-walk.
 local function findPatternError(opts)
 	if not opts.findPattern then return end
 	local term = opts.findInsensitive and string.lower(opts.find) or opts.find
@@ -426,10 +395,9 @@ local function findPatternError(opts)
 	return fmt("-- invalid Lua pattern: \"%s\"", opts.find)
 end
 
--- Asynchronous deep find: walks a table root off Noir.TableSearch's time-budgeted
--- driver (so it never freezes the realm), then calls onDone(finalString). A non-table
--- (or bare-function) root is cheap and handled synchronously. Returns the running job
--- (or nil for the synchronous path) so callers can cancel it.
+-- Walks a table root off Noir.TableSearch's time-budgeted driver so it never freezes
+-- the realm, then calls onDone(finalString). A non-table root is cheap enough to handle
+-- synchronously. Returns the job, or nil for that synchronous path.
 function Format.DeepFindAsync(root, opts, onDone)
 	local patternErr = findPatternError(opts)
 	if patternErr then
@@ -464,18 +432,16 @@ function Format.DeepFindAsync(root, opts, onDone)
 end
 
 function Format.FormatLong(val, level, opts, doneTbls)
-	-- opts is a table {full, shallow, keys, values, depth}
 	opts = opts or {}
 	local doFull = opts.full
 	local valType = type(val)
 	if blacklistedTypes[valType] then return tostring(val) end
 	level = level or 0
 	doneTbls = doneTbls or {}
-	-- Pre-formatted passthrough: an already-assembled string (e.g. an async find result)
-	-- is delivered verbatim rather than re-quoted or re-searched.
+	-- An already-assembled string (an async find result, say) goes out verbatim rather
+	-- than being re-quoted or re-searched.
 	if opts.preformatted and level == 0 and isstring(val) then return val end
 	local levelIndent = string.rep("    ", level)
-	-- Check if we've hit the depth limit
 	local maxDepth = opts.depth
 	if maxDepth and level >= maxDepth then return Format.FormatShort(val) end
 	if isstring(val) then
@@ -519,14 +485,11 @@ function Format.FormatLong(val, level, opts, doneTbls)
 	elseif val and not istable(val) and isfunction(val.GetTable) then
 		return fmt("-- %s\n%s", Format.FormatShort(val), Format.FormatLong(val:GetTable(), level, opts, doneTbls))
 	elseif not istable(val) or IsColor(val) then
-		-- Every remaining non-table (and colors) short-formats; the table body below
-		-- is only reached for real tables.
 		return Format.FormatShort(val)
 	end
 
 	local total = table.Count(val)
 	if total == 0 then return "{ }" end
-	-- Handle --keys option: output only keys
 	if opts.keys and level == 0 then
 		local keys = {}
 		for k, _ in Format.GetIterator(opts)(val) do
@@ -536,7 +499,6 @@ function Format.FormatLong(val, level, opts, doneTbls)
 		return "{\n  " .. table.concat(keys, ",\n  ") .. "\n}"
 	end
 
-	-- Handle --values option: output only values
 	if opts.values and level == 0 then
 		local values = {}
 		for _, v in Format.GetIterator(opts)(val) do
@@ -549,19 +511,15 @@ function Format.FormatLong(val, level, opts, doneTbls)
 	local sequential = table.IsSequential(val)
 	local result = "{"
 	local done = 0
-	-- For --shallow, we expand the top level but use short format for nested tables
-	-- For --depth, we expand like --full but limited to the specified depth
 	local shouldExpand = doFull or opts.shallow or opts.depth
-	-- Format one entry's value: recurse into nested tables when expanding, else
-	-- short-format, then decorate any trailing comment. Shared by the sequential
-	-- and keyed branches, which differ only in how the key/line is rendered.
+	-- Shared by the sequential and keyed branches, which differ only in how the key
+	-- and line are rendered.
 	local function formatEntry(v)
 		local str, cmt
-		-- With --shallow, only expand at level 0
 		local expandNested = (shouldExpand and not opts.shallow) or (opts.shallow and level == 0)
 		if (expandNested or (level == 0 and istable(v) and table.Count(v) < 6)) and not doneTbls[v] then
 			doneTbls[v] = true
-			-- For shallow mode, don't pass shallow to nested calls (they'll use short format)
+			-- Nested calls don't inherit shallow, so they short-format instead.
 			local nestedOpts = opts.shallow and {} or opts
 			str, cmt = Format.FormatLong(v, level + 1, nestedOpts, doneTbls)
 		else
@@ -604,12 +562,11 @@ function Format.FormatLong(val, level, opts, doneTbls)
 	return result
 end
 
--- Encode a captured console-function call (print/Msg/MsgC/...) as a JSON segment list the
--- console renders directly. This preserves what the real function does: MsgC's Color args
--- become color segments that paint the following text, plain strings pass through raw (the
--- engine doesn't quote them), and every other value is still dumped via FormatLong so
--- print(someTable) keeps showing the table. `n` is the real argument count (select("#"))
--- so trailing/embedded nils survive. Segment: {c = {r,g,b}} for a color, else {t = string}.
+-- Encode a captured console call as a JSON segment list -- {c = {r,g,b}} for a color,
+-- else {t = string}. Preserves what the real function does: Color args paint the
+-- following text, plain strings pass through unquoted, everything else still goes
+-- through FormatLong so print(someTable) keeps showing the table. `n` is select("#")
+-- so trailing and embedded nils survive.
 function Format.FormatMsgSegments(message, args, n, opts)
 	local shape = MSG_SHAPE[message] or {sep = ""}
 	n = n or table.maxn(args)
@@ -625,8 +582,8 @@ function Format.FormatMsgSegments(message, args, n, opts)
 		end
 	end
 
-	-- Strip trailing newlines off the last text segment: the console already puts each
-	-- captured call on its own line, so a trailing "\n" would leave a blank line after it.
+	-- The console already puts each captured call on its own line, so a trailing "\n"
+	-- would leave a blank line after it.
 	for i = #segments, 1, -1 do
 		if segments[i].t then
 			segments[i].t = segments[i].t:gsub("\n+$", "")
@@ -637,9 +594,8 @@ function Format.FormatMsgSegments(message, args, n, opts)
 	return util.TableToJSON(segments)
 end
 
--- Decode a segment list produced by FormatMsgSegments back into its array form (each entry
--- {c = {r,g,b}} or {t = string}). Returns nil if `body` isn't such a payload, so callers can
--- fall back to plain-string rendering.
+-- Returns nil if `body` isn't a segment-list payload, so callers can fall back to
+-- plain-string rendering.
 function Format.DecodeMsgSegments(body)
 	local decoded = util.JSONToTable(body)
 	if not istable(decoded) then return nil end
@@ -655,8 +611,8 @@ function Format.FormatMessage(message, messageData, displayFull)
 		end
 	end
 
-	-- Captured console functions ship their args as a color-aware segment list (rendered
-	-- verbatim by the console) rather than the indexed dump used for run return values.
+	-- Captured console functions ship a color-aware segment list rather than the indexed
+	-- dump used for run return values.
 	if Format.MessageFuncSet[message] then
 		return Format.FormatMsgSegments(message, messageData.args, messageData.n, displayFull)
 	end
@@ -700,10 +656,8 @@ function Format.RegisterDashboard()
 				{label = "Sorted by value (SortedPairsByValue)", value = "SortedPairsByValue"}
 			}
 		},
-		-- How a function's body is reconstructed for output. The methods are tried in
-		-- priority order and fall back to the next when disabled or unavailable:
-		-- read from server (not implemented) -> read from local file -> decompile ->
-		-- disassemble (always on). See Format.ResolveFuncSource.
+		-- Tried in priority order, falling through when disabled or unavailable.
+		-- See Format.ResolveFuncSource.
 		{
 			key = "funcSourceLocalFile",
 			type = "bool",
@@ -726,8 +680,7 @@ function Format.RegisterDashboard()
 	})
 	Format.DashboardRegistered = true
 
-	-- Async table-search (--find*) performance knobs, carried in the run data and
-	-- applied on whichever realm runs the walk (see Noir.SendCode / Format.DeepFindAsync).
+	-- Carried in the run data and applied on whichever realm runs the walk.
 	if Format.SearchDashboardRegistered then Noir.Dashboard.Unregister("Search") end
 	Noir.Dashboard.Register("Search", {
 		{
@@ -766,10 +719,9 @@ function Format.RegisterDashboard()
 	Format.SearchDashboardRegistered = true
 end
 
--- Resolved-settings getters so callers (e.g. execution.lua) read output/search
--- config through this module -- which owns the Dashboard categories -- instead of
--- re-typing the category/key string literals. Return an empty table off the client
--- (no Dashboard), letting callers fall back to defaults.
+-- Getters so callers read config through this module, which owns the Dashboard
+-- categories, instead of re-typing the category/key literals. Empty off the client,
+-- letting callers fall back to defaults.
 function Format.GetOutputSettings()
 	if not (CLIENT and Noir.Dashboard) then return {} end
 	return {

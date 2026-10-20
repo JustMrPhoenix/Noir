@@ -3,14 +3,13 @@ Noir.FileSearch = FileSearch
 local UI = FileSearch.UI or {}
 FileSearch.UI = UI
 
--- "Find in Files" window. Each invocation of Search starts a new search; running
--- searches are listed (with their parameters and a live progress bar drawn as the
--- row background) and can be switched between, cancelled or cleared. Searches run
--- locally and/or on the remote server via Noir.FileSearch.
+-- "Find in Files" window. Each Search starts a new search; running ones are listed
+-- with a live progress bar drawn as the row background, and can be switched between,
+-- cancelled or cleared.
 
-UI.Searches = UI.Searches or {} -- in-memory; cleared on reload (newest first)
+UI.Searches = UI.Searches or {} -- newest first, in-memory only
 UI.MaxSearches = 50
-UI.Selected = UI.Selected or nil -- the search whose results are shown
+UI.Selected = UI.Selected or nil
 
 local PATH_CHOICES = {
 	{label = "Game (garrysmod)", value = "GAME"},
@@ -24,11 +23,8 @@ local TARGET_CHOICES = {
 	{label = "Both", value = "both"}
 }
 
-----------------------------------------------------------------------
--- Persisted settings (last-used inputs + performance tuning survive restarts).
--- Performance settings are read here and sent with each search request so the
--- server uses the same tuning as the client.
-----------------------------------------------------------------------
+-- Last-used inputs and performance tuning, both surviving restarts. The performance
+-- settings ride along with each request so the server uses the same tuning.
 function UI.RegisterDashboard()
 	if not Noir.Dashboard then return end
 	if UI.DashboardRegistered then Noir.Dashboard.Unregister("FileSearch") end
@@ -127,10 +123,7 @@ local function gatherPerf()
 	}
 end
 
-----------------------------------------------------------------------
--- Per-search progress for rendering. Returns (fraction 0..1, indeterminate,
--- running, cancelled).
-----------------------------------------------------------------------
+-- Returns (fraction 0..1, indeterminate, running, cancelled).
 local function searchState(s)
 	local running = s.pendingLocal or s.pendingRemote
 	local fracs, indet = {}, false
@@ -162,7 +155,6 @@ local function searchState(s)
 	return frac, (running and indet), running, s.cancelled
 end
 
--- Draw a progress fill for a search. Shared by the list rows and the top bar.
 local function drawProgress(s, w, h, withTrack)
 	local frac, indet, running, cancelled = searchState(s)
 	if withTrack then
@@ -193,20 +185,14 @@ local function scopeText(s)
 	return Format("[%s] %s:%s %s", s.target, s.opts.pathID, s.opts.rootDir, s.opts.glob)
 end
 
-----------------------------------------------------------------------
--- Combo / column helpers
-----------------------------------------------------------------------
 local makeCombo = Noir.Utils.MakeCombo
 
 local addColumn = Noir.Utils.AddListColumn
 
-----------------------------------------------------------------------
--- The window content panel.
-----------------------------------------------------------------------
 local PANEL = {}
 
 function PANEL:Init()
-	-- Control bar -------------------------------------------------------
+	-- Control bar
 	local bar = self:Add("DPanel")
 	bar:Dock(TOP)
 	bar:SetTall(58)
@@ -282,7 +268,7 @@ function PANEL:Init()
 	self.CaseCheck:SetText("Case insensitive")
 	self.CaseCheck:SetChecked(getSetting("caseInsensitive", true))
 
-	-- Progress bar (selected search) ------------------------------------
+	-- Progress bar for the selected search
 	self.Progress = self:Add("DPanel")
 	self.Progress:Dock(TOP)
 	self.Progress:SetTall(20)
@@ -295,7 +281,7 @@ function PANEL:Init()
 		draw.SimpleText(pnl.Text or "", "DermaDefault", 6, h / 2, color_white, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
 	end
 
-	-- Searches list (right) ---------------------------------------------
+	-- Searches list
 	local searchesPanel = self:Add("DPanel")
 	searchesPanel:Dock(RIGHT)
 	searchesPanel:SetWide(320)
@@ -330,7 +316,7 @@ function PANEL:Init()
 		if line.search then self:SelectSearch(line.search) end
 	end
 
-	-- Results (fill) ----------------------------------------------------
+	-- Results
 	self.Results = self:Add("DListView")
 	self.Results:SetSkin("Noir")
 	self.Results:Dock(FILL)
@@ -355,9 +341,6 @@ function PANEL:GetOpts()
 	}
 end
 
-----------------------------------------------------------------------
--- Results list (shows the selected search)
-----------------------------------------------------------------------
 function PANEL:AppendResultLine(result)
 	local line = self.Results:AddLine(
 		result.realm == "server" and "Server" or "Local",
@@ -385,14 +368,11 @@ function PANEL:OpenResult(result)
 	if not Noir.Editor or not Noir.Editor.IsReady then return end
 	Noir.Editor.Show()
 	Noir.Editor.OpenFile(result.pathID, result.fileName)
-	-- OpenFile creates or re-activates the tab synchronously; RunJS is FIFO, so the
-	-- goto is queued after the session swap and lands on the right model.
+	-- OpenFile is synchronous and RunJS is FIFO, so the goto queues after the session
+	-- swap and lands on the right model.
 	Noir.Editor.MonacoPanel:GotoLine(result.line)
 end
 
-----------------------------------------------------------------------
--- Searches list
-----------------------------------------------------------------------
 function PANEL:RefreshSearchesList()
 	self.SuppressSelect = true
 	self.SearchesList:Clear()
@@ -424,9 +404,6 @@ function PANEL:SelectSearch(s)
 	self:UpdateProgress()
 end
 
-----------------------------------------------------------------------
--- Progress text for the selected search
-----------------------------------------------------------------------
 function PANEL:UpdateProgress()
 	local s = UI.Selected
 	local running = s and (s.pendingLocal or s.pendingRemote) or false
@@ -450,8 +427,7 @@ function PANEL:UpdateProgress()
 
 	if s.pendingRemote then parts[#parts + 1] = "server: waiting..." end
 	if #parts == 0 then
-		-- remoteError is set when the server leg never ran (e.g. no Noir there), so
-		-- "Done. 3 results" doesn't read as if the server was searched.
+		-- The server leg never ran, so don't let "Done. 3 results" read as if it had.
 		self.Progress.Text = Format(
 			"%s%d results%s",
 			s.cancelled and "Cancelled. " or "Done. ", #(s.results or {}),
@@ -467,23 +443,18 @@ function PANEL:UpdateProgress()
 	end
 end
 
-----------------------------------------------------------------------
--- Start / cancel / clear
-----------------------------------------------------------------------
 function PANEL:StartSearch()
 	local opts = self:GetOpts()
 	if opts.query == "" then return end
 	local target = self.TargetCombo.NoirValue or "local"
 	local perf = gatherPerf()
 
-	-- Persist current settings.
 	setSetting("rootDir", opts.rootDir)
 	setSetting("glob", opts.glob)
 	setSetting("pathID", opts.pathID)
 	setSetting("caseInsensitive", opts.caseInsensitive)
 	setSetting("target", target)
 
-	-- Perf tuning travels with the opts (used locally and networked to server).
 	opts.frameBudget = perf.frameBudget
 	opts.maxDepth = perf.maxDepth
 	opts.maxResults = perf.maxResults
@@ -564,8 +535,8 @@ function PANEL:StartSearch()
 			end
 		})
 
-		-- nil means the request never went out (server doesn't run Noir -- SendRemote
-		-- logged why): clear the pending flag so the row doesn't spin forever.
+		-- nil means the request never went out, and SendRemote logged why; clear the
+		-- pending flag so the row doesn't spin forever.
 		if not requestId then
 			search.pendingRemote = false
 			search.remoteError = Noir.Network.NoRemoteError
@@ -575,10 +546,9 @@ function PANEL:StartSearch()
 		end
 
 		search.remoteRequestId = requestId
-		-- Server silently drops unauthorized requests; time out the spinner.
+		-- The server silently drops unauthorized requests, so the spinner needs a timeout.
 		timer.Simple(5, function()
 			if not Noir.Network.IsRequestPending(requestId) then return end
-			-- Closes the channel too (drops our record + aborts any server job).
 			Noir.FileSearch.SendCancel(requestId)
 			search.pendingRemote = false
 			search.remoteRequestId = nil
@@ -626,7 +596,7 @@ function PANEL:ClearSearches()
 			s.remoteRequestId = nil
 		end
 
-		s.results = nil -- free memory
+		s.results = nil
 	end
 
 	UI.Searches = {}
@@ -638,9 +608,6 @@ end
 
 vgui.Register("NoirFileSearch", PANEL, "EditablePanel")
 
-----------------------------------------------------------------------
--- Window frame (mirrors Noir.FileBrowser.Show).
-----------------------------------------------------------------------
 function UI.Show()
 	if IsValid(UI.Frame) then
 		if Noir.DEBUG then
@@ -666,5 +633,5 @@ end
 
 concommand.Add("noir_showsearch", function() UI.Show() end, nil, "Open the Noir Find in Files window")
 
--- Dashboard registration is deferred to Noir.Load() so all native tabs
--- register in a deterministic order before autorun scripts run.
+-- Deferred to Noir.Load() so all native tabs register in a deterministic order before
+-- autorun scripts run.

@@ -33,7 +33,7 @@ function NDL.PCall(func, ...)
 	end
 end
 
--- Same as NDL.PCall but prints an error and traceback
+-- NDL.PCall, but prints the error and a traceback.
 function NDL.Call(func, ...)
 	local succ, result = NDL.PCall(func, ...)
 	if succ then

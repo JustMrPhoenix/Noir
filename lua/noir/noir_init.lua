@@ -6,8 +6,8 @@ cvars.AddChangeCallback("noir_debug", function(cvar, old, new) Noir.DEBUG = Noir
 local reload = function(fullReload)
 	if CLIENT then
 		if IsValid(Noir.Editor.Frame) then Noir.Editor.Frame:Remove() end
-		-- The editor's menu-bar DermaMenus are detached from the frame, so remove them
-		-- separately or they leak on every reload (see Editor.UI.RemoveMenus).
+		-- The menu-bar DermaMenus are detached from the frame, so they leak on every
+		-- reload unless removed separately.
 		if Noir.Editor.UI and Noir.Editor.UI.RemoveMenus then Noir.Editor.UI.RemoveMenus() end
 		if IsValid(Noir.FileBrowser.Frame) then Noir.FileBrowser.Frame:Remove() end
 		if IsValid(Noir.ReplFrame) then Noir.ReplFrame:Remove() end
@@ -58,13 +58,13 @@ end
 
 local function loadModule(path)
 	local namesplit = path:Split("/")
-	-- Realm is inferred from any "client"/"server" segment in the path, so nested
-	-- folders (e.g. client/editor/frame.lua) resolve correctly, not just the immediate parent.
+	-- Any "client"/"server" segment counts, not just the immediate parent, so nested
+	-- folders like client/editor/frame.lua resolve correctly.
 	local state = "SH"
 	if table.HasValue(namesplit, "client") then
 		state = "CL"
 	elseif table.HasValue(namesplit, "server") then
-		if CLIENT then -- Do not try to load server modules on client
+		if CLIENT then
 			return
 		end
 
@@ -82,7 +82,6 @@ function Noir.Load()
 		return
 	end
 
-	-- Create storage folder if it doesn't exist
 	if CLIENT and not file.Exists(Noir.STORAGE_PATH, "DATA") then file.CreateDir(Noir.STORAGE_PATH) end
 	require("luacheck")
 	loadModule("logging.lua")
@@ -125,17 +124,14 @@ function Noir.Load()
 	loadModule("ndl/load.lua")
 	NDL.Load()
 	Noir.Msg("Loaded!\n")
-	-- Register native dashboard tabs in a deterministic order before any
-	-- autorun script runs, so user-registered tabs always appear after ours.
+	-- Registered in a fixed order before any autorun script runs, so user tabs always
+	-- land after ours.
 	if CLIENT and Noir.FileSearch and Noir.FileSearch.UI then Noir.FileSearch.UI.RegisterDashboard() end
 	if CLIENT and Noir.Editor then Noir.Editor.RegisterDashboard() end
 	if CLIENT and Noir.Format then Noir.Format.RegisterDashboard() end
 	if CLIENT and Noir.Autorun then Noir.Autorun.RegisterDashboard() end
-	-- First-run greeting; also creates the default config so it only shows once
 	if CLIENT and Noir.Editor then Noir.Editor.Storage.FirstRunCheck() end
-	-- Trigger autorun scripts after Noir is fully loaded and all native tabs are registered
 	if CLIENT and Noir.Autorun then Noir.Autorun.Initialize() end
-	-- Optionally warm the editor's DHTML page in the background (noir_preload 1).
 	if CLIENT and Noir.Editor and Noir.Editor.PreloadConvar:GetBool() then Noir.Editor.Preload() end
 end
 

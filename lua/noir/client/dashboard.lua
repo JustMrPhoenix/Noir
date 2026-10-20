@@ -1,6 +1,5 @@
 ﻿local Dashboard = Noir.Dashboard or {}
 Noir.Dashboard = Dashboard
--- Internal state
 Dashboard.Registrations = Dashboard.Registrations or {}
 Dashboard.Values = Dashboard.Values or {}
 Dashboard.Callbacks = Dashboard.Callbacks or {}
@@ -8,7 +7,6 @@ Dashboard.CollapsedCategories = Dashboard.CollapsedCategories or {}
 Dashboard.RegistrationOrder = Dashboard.RegistrationOrder or 0
 Dashboard.Frame = nil
 Dashboard.PropertySheet = nil
--- Handle metatable for registered dashboards
 local DashboardHandle = {}
 DashboardHandle.__index = DashboardHandle
 function DashboardHandle:Get(key)
@@ -50,7 +48,6 @@ local function CreateDashboardHandle(tabName)
 end
 
 local SAVE_FILE = Noir.STORAGE_PATH .. "dashboard.json"
--- Type definitions with validators and renderers
 Dashboard.Types = {
 	bool = {
 		validate = function(val) return isbool(val) end,
@@ -127,9 +124,8 @@ Dashboard.Types = {
 	}
 }
 
--- Drop every OnChange callback registered under a tab. Used by both Unregister and
--- Register so one registration cycle always yields one set of callbacks -- callers
--- that re-register on reload can't silently stack duplicates.
+-- Called by both Unregister and Register, so one registration cycle always yields one
+-- set of callbacks and a reload can't silently stack duplicates.
 function Dashboard.ClearCallbacks(tabName)
 	for fullKey in pairs(Dashboard.Callbacks) do
 		if string.StartWith(fullKey, tabName .. ".") then Dashboard.Callbacks[fullKey] = nil end
@@ -149,11 +145,10 @@ function Dashboard.Register(tabName, settings, options)
 		return false
 	end
 
-	-- A re-register starts a fresh callback generation; drop any prior OnChange
-	-- callbacks for this tab so the caller's follow-up OnChange calls don't stack.
+	-- A re-register starts a fresh callback generation, so the caller's follow-up
+	-- OnChange calls don't stack on the old ones.
 	Dashboard.ClearCallbacks(tabName)
 	options = options or {}
-	-- Preserve original registration order if tab already exists (for hot-reload stability)
 	local existingReg = Dashboard.Registrations[tabName]
 	local preservedRegOrder = existingReg and existingReg.registrationOrder or nil
 	local processedSettings = {}
@@ -194,9 +189,7 @@ function Dashboard.Register(tabName, settings, options)
 			maxLength = setting.maxLength,
 			rows = setting.rows,
 			callback = setting.callback,
-			-- Entity selector options
 			filter = setting.filter,
-			-- List options
 			suggestOptions = setting.suggestOptions,
 			itemValidator = setting.itemValidator,
 			displayFormatter = setting.displayFormatter,
@@ -304,9 +297,7 @@ function Dashboard.ResetTab(tabName)
 	return true
 end
 
--- Persistence
--- Debounced: a burst of Set calls (e.g. resetting a whole tab, reordering a list)
--- collapses into a single disk write on the next frame instead of one write per value.
+-- Debounced so a burst of Set calls collapses into one disk write next frame.
 function Dashboard.Save()
 	timer.Create("Noir.Dashboard.Save", 0.1, 1, Dashboard.DoSave)
 end
@@ -314,7 +305,6 @@ end
 function Dashboard.DoSave()
 	local saveData = {}
 	for fullKey, value in pairs(Dashboard.Values) do
-		-- Check if this type is persistent
 		local tabName, key = string.match(fullKey, "^([^%.]+)%.(.+)$")
 		local reg = Dashboard.Registrations[tabName]
 		local isPersistent = true
@@ -349,7 +339,6 @@ function Dashboard.DoSave()
 		end
 	end
 
-	-- Include collapsed categories state
 	saveData._collapsedCategories = Dashboard.CollapsedCategories
 	file.Write(SAVE_FILE, util.TableToJSON(saveData, Noir.DEBUG))
 end
@@ -393,7 +382,6 @@ function Dashboard.InitializeDefaults(tabName)
 	end
 end
 
--- VGUI
 function Dashboard.Show(tabName)
 	if IsValid(Dashboard.Frame) then
 		Dashboard.Frame:Show()
@@ -402,7 +390,6 @@ function Dashboard.Show(tabName)
 		Dashboard.CreateFrame()
 	end
 
-	-- Tab setup is synchronous, so an optional starting tab can be applied directly.
 	if tabName then Dashboard.SetActiveTab(tabName) end
 end
 
@@ -443,7 +430,6 @@ function Dashboard.CreateFrame()
 	Dashboard.Tabs = {}
 	Dashboard.TabPanels = {}
 	Dashboard.ActiveTab = nil
-	-- Tab bar
 	local tabBar = vgui.Create("DPanel", frame)
 	tabBar:Dock(TOP)
 	tabBar:SetTall(30)
@@ -453,7 +439,6 @@ function Dashboard.CreateFrame()
 	end
 
 	Dashboard.TabBar = tabBar
-	-- Content area
 	local contentArea = vgui.Create("DPanel", frame)
 	contentArea:Dock(FILL)
 	contentArea:DockMargin(5, 5, 5, 5)
@@ -468,7 +453,6 @@ end
 
 function Dashboard.SetActiveTab(tabName)
 	Dashboard.ActiveTab = tabName
-	-- Update tab button appearances
 	for name, btn in pairs(Dashboard.Tabs) do
 		if name == tabName then
 			btn.IsActive = true
@@ -477,21 +461,17 @@ function Dashboard.SetActiveTab(tabName)
 		end
 	end
 
-	-- Build the panel lazily the first time this tab is shown, so opening the
-	-- dashboard (and switching tabs) only pays for the tab you actually look at.
+	-- Built lazily on first show, so you only pay for the tab you look at.
 	if not IsValid(Dashboard.TabPanels[tabName]) and Dashboard.Registrations[tabName] then
 		Dashboard.BuildTabPanel(tabName)
 	end
 
-	-- Show/hide panels
 	for name, panel in pairs(Dashboard.TabPanels) do
 		if IsValid(panel) then panel:SetVisible(name == tabName) end
 	end
 end
 
--- Build (or rebuild) a single tab's content panel on demand. Used for lazy
--- first-show and for refreshing just the active tab after a reset, instead of
--- tearing down and rebuilding every tab via RefreshTabs.
+-- Refreshes just one tab, rather than tearing down and rebuilding every tab.
 function Dashboard.BuildTabPanel(tabName)
 	local reg = Dashboard.Registrations[tabName]
 	if not reg or not IsValid(Dashboard.ContentArea) then return end
@@ -507,13 +487,11 @@ end
 
 function Dashboard.RefreshTabs()
 	if not IsValid(Dashboard.Frame) then return end
-	-- Clear old tabs
 	for _, btn in pairs(Dashboard.Tabs or {}) do
 		if IsValid(btn) then btn:Remove() end
 	end
 
 	Dashboard.Tabs = {}
-	-- Clear old panels
 	for _, panel in pairs(Dashboard.TabPanels or {}) do
 		if IsValid(panel) then panel:Remove() end
 	end
@@ -526,7 +504,6 @@ function Dashboard.RefreshTabs()
 
 	table.sort(sorted, function(a, b) return a.registrationOrder < b.registrationOrder end)
 	if #sorted == 0 then
-		-- Empty state
 		local emptyPanel = vgui.Create("DPanel", Dashboard.ContentArea)
 		emptyPanel:Dock(FILL)
 		emptyPanel:SetPaintBackground(false)
@@ -543,7 +520,6 @@ function Dashboard.RefreshTabs()
 
 	local xPos = 5
 	for _, reg in ipairs(sorted) do
-		-- Create tab button
 		local btn = vgui.Create("DButton", Dashboard.TabBar)
 		btn:SetText(reg.name)
 		btn:SetTextColor(Color(200, 200, 200))
@@ -551,7 +527,6 @@ function Dashboard.RefreshTabs()
 		btn:SetPos(xPos, 2)
 		btn.IsActive = false
 		btn.Icon = reg.icon
-		-- Size to fit icon + text
 		surface.SetFont(btn:GetFont())
 		local textW = surface.GetTextSize(reg.name)
 		btn:SetWide(textW + (reg.icon and 36 or 20))
@@ -566,7 +541,6 @@ function Dashboard.RefreshTabs()
 				surface.DrawRect(0, 0, w, h)
 			end
 
-			-- Draw icon
 			if self.Icon then
 				surface.SetDrawColor(255, 255, 255)
 				surface.SetMaterial(Material(self.Icon))
@@ -574,16 +548,12 @@ function Dashboard.RefreshTabs()
 			end
 		end
 
-		-- Offset text for icon
 		if reg.icon then btn:SetTextInset(20, 0) end
 		btn.DoClick = function() Dashboard.SetActiveTab(reg.name) end
 		Dashboard.Tabs[reg.name] = btn
 		xPos = xPos + btn:GetWide() + 2
-		-- Content panels are built lazily on first show (see SetActiveTab), so
-		-- opening the dashboard doesn't construct every tab's controls up front.
 	end
 
-	-- Activate first tab
 	if sorted[1] then Dashboard.SetActiveTab(sorted[1].name) end
 end
 
@@ -628,7 +598,6 @@ function Dashboard.CreateTabPanel(registration)
 	for _, catName in ipairs(categoryOrder) do
 		local categoryKey = registration.name .. "." .. catName
 		local isCollapsed = Dashboard.CollapsedCategories[categoryKey] or false
-		-- Category header (clickable)
 		local header = vgui.Create("DButton", content)
 		header:Dock(TOP)
 		header:DockMargin(5, 15, 5, 0)
@@ -637,16 +606,13 @@ function Dashboard.CreateTabPanel(registration)
 		header:SetCursor("hand")
 		header.IsCollapsed = isCollapsed
 		header.Paint = function(self, w, h)
-			-- Background
 			local bgColor = self.Hovered and Color(62, 62, 62) or Color(52, 52, 52)
 			surface.SetDrawColor(bgColor)
 			surface.DrawRect(0, 0, w, h)
-			-- Collapse indicator (arrow)
 			local arrowX = 10
 			local arrowY = h / 2
 			surface.SetDrawColor(150, 150, 150)
 			if self.IsCollapsed then
-				-- Right-pointing arrow (collapsed)
 				draw.NoTexture()
 				surface.DrawPoly({
 					{
@@ -663,7 +629,6 @@ function Dashboard.CreateTabPanel(registration)
 					}
 				})
 			else
-				-- Down-pointing arrow (expanded)
 				draw.NoTexture()
 				surface.DrawPoly({
 					{
@@ -681,20 +646,16 @@ function Dashboard.CreateTabPanel(registration)
 				})
 			end
 
-			-- Category name
 			draw.SimpleText(catName, "DermaDefaultBold", 24, h / 2, Color(200, 200, 200), TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-			-- Item count
 			local itemCount = #categories[catName]
 			draw.SimpleText("(" .. itemCount .. ")", "DermaDefault", w - 10, h / 2, Color(120, 120, 120), TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
 		end
 
-		-- Container for category settings
 		local categoryContainer = vgui.Create("DPanel", content)
 		categoryContainer:Dock(TOP)
 		categoryContainer:DockMargin(0, 0, 0, 0)
 		categoryContainer:SetPaintBackground(false)
 		categoryContainer:SetVisible(not isCollapsed)
-		-- Add settings to the container
 		local totalHeight = 0
 		for _, setting in ipairs(categories[catName]) do
 			local row = Dashboard.CreateSettingRow(categoryContainer, setting, registration.name)
@@ -702,18 +663,15 @@ function Dashboard.CreateTabPanel(registration)
 		end
 
 		categoryContainer:SetTall(totalHeight)
-		-- Toggle collapse on click
 		header.DoClick = function(self)
 			self.IsCollapsed = not self.IsCollapsed
 			Dashboard.CollapsedCategories[categoryKey] = self.IsCollapsed
 			categoryContainer:SetVisible(not self.IsCollapsed)
-			-- Force layout update
 			content:InvalidateLayout(true)
 			content:SizeToChildren(false, true)
 		end
 	end
 
-	-- Reset button at bottom
 	local resetBtn = vgui.Create("DButton", content)
 	resetBtn:SetSkin("Noir")
 	resetBtn:SetText("Reset All to Defaults")
@@ -799,10 +757,9 @@ function Dashboard.CreateSettingRow(parent, setting, tabName)
 	return row
 end
 
--- Per-type control builders. Each takes (parent, setting, tabName, currentValue)
--- and returns the built panel (or nil). Keyed by setting.type so CreateControl is
--- a lookup+dispatch instead of a 400-line if/elseif ladder; add a type by adding an
--- entry here.
+-- Each takes (parent, setting, tabName, currentValue) and returns the built panel.
+-- Keyed by setting.type so CreateControl is a lookup rather than a long if/elseif
+-- ladder; add a type by adding an entry here.
 Dashboard.ControlBuilders = {}
 
 Dashboard.ControlBuilders["bool"] = function(parent, setting, tabName, currentValue)
@@ -850,11 +807,9 @@ Dashboard.ControlBuilders["slider"] = function(parent, setting, tabName, current
 	slider:SetValue(currentValue or 0)
 	slider:SetText("")
 	slider.Label:SetVisible(false)
-	-- Add track line to the slider
 	if IsValid(slider.Slider) then
 		local oldPaint = slider.Slider.Paint
 		slider.Slider.Paint = function(self, w, h)
-			-- Draw track line
 			local trackY = h / 2
 			surface.SetDrawColor(80, 80, 80)
 			surface.DrawRect(0, trackY - 2, w, 4)
@@ -1038,13 +993,11 @@ Dashboard.ControlBuilders["list"] = function(parent, setting, tabName, currentVa
 	end
 
 	refreshList()
-	-- Right click menu
 	listView.OnRowRightClick = function(_, idx, row)
 		local menu = DermaMenu()
 		menu:SetSkin("Noir")
-		-- Custom per-item actions. Each action may carry a `submenu` of sub-actions.
-		-- Action callbacks receive (item, index) and mutate the item in place; the
-		-- list is re-saved and refreshed afterwards.
+		-- Each action may carry a `submenu`. Callbacks receive (item, index) and mutate
+		-- the item in place; the list is re-saved and refreshed afterwards.
 		local actions = setting.itemActions
 		if isfunction(actions) then actions = actions(row.ItemValue, row.ItemIndex) end
 		if istable(actions) and #actions > 0 then
@@ -1103,7 +1056,6 @@ Dashboard.ControlBuilders["list"] = function(parent, setting, tabName, currentVa
 		menu:Open()
 	end
 
-	-- Add button with suggest options
 	local addBtn = vgui.Create("DButton", container)
 	addBtn:SetSkin("Noir")
 	addBtn:SetText("+")
@@ -1116,7 +1068,6 @@ Dashboard.ControlBuilders["list"] = function(parent, setting, tabName, currentVa
 		local suggestions = setting.suggestOptions
 		if isfunction(suggestions) then suggestions = suggestions() end
 		if istable(suggestions) and #suggestions > 0 then
-			-- Show menu with suggestions
 			local menu = DermaMenu()
 			menu:SetSkin("Noir")
 			menu:AddOption("Custom...", function()
@@ -1143,7 +1094,6 @@ Dashboard.ControlBuilders["list"] = function(parent, setting, tabName, currentVa
 
 			menu:Open()
 		else
-			-- Direct input dialog
 			Dashboard.ShowListAddDialog(tabName, setting, refreshList)
 		end
 	end
@@ -1154,7 +1104,6 @@ Dashboard.ControlBuilders["vector"] = function(parent, setting, tabName, current
 	local container = vgui.Create("DPanel", parent)
 	container:SetPaintBackground(false)
 	local vec = isvector(currentValue) and currentValue or Vector(0, 0, 0)
-	-- X input
 	local xLabel = vgui.Create("DLabel", container)
 	xLabel:SetText("X:")
 	xLabel:SetTextColor(Color(200, 200, 200))
@@ -1169,7 +1118,6 @@ Dashboard.ControlBuilders["vector"] = function(parent, setting, tabName, current
 	xEntry:Dock(LEFT)
 	xEntry:SetWide(70)
 	xEntry:DockMargin(0, 0, 5, 0)
-	-- Y input
 	local yLabel = vgui.Create("DLabel", container)
 	yLabel:SetText("Y:")
 	yLabel:SetTextColor(Color(200, 200, 200))
@@ -1184,7 +1132,6 @@ Dashboard.ControlBuilders["vector"] = function(parent, setting, tabName, current
 	yEntry:Dock(LEFT)
 	yEntry:SetWide(70)
 	yEntry:DockMargin(0, 0, 5, 0)
-	-- Z input
 	local zLabel = vgui.Create("DLabel", container)
 	zLabel:SetText("Z:")
 	zLabel:SetTextColor(Color(200, 200, 200))
@@ -1214,7 +1161,6 @@ Dashboard.ControlBuilders["vector"] = function(parent, setting, tabName, current
 		updateValue()
 	end
 
-	-- Get player position button
 	local getPosBtn = vgui.Create("DButton", container)
 	getPosBtn:SetSkin("Noir")
 	getPosBtn:SetText("Get Pos")
@@ -1229,7 +1175,6 @@ Dashboard.ControlBuilders["vector"] = function(parent, setting, tabName, current
 		if IsValid(ply) then setVector(ply:GetPos()) end
 	end
 
-	-- Pick position from world button
 	local pickBtn = vgui.Create("DButton", container)
 	pickBtn:SetSkin("Noir")
 	pickBtn:SetText("Pick")
@@ -1257,7 +1202,6 @@ function Dashboard.CreateControl(parent, setting, tabName)
 	return builder(parent, setting, tabName, currentValue)
 end
 
--- Helper for list add dialog
 function Dashboard.ShowListAddDialog(tabName, setting, refreshCallback)
 	local frame = vgui.Create("DFrame")
 	frame:SetSkin("Noir")
@@ -1316,7 +1260,6 @@ function Dashboard.ShowListAddDialog(tabName, setting, refreshCallback)
 	entry.OnEnter = doAdd
 end
 
--- Vector pick mode
 Dashboard.VectorPickActive = false
 Dashboard.VectorPickCallback = nil
 Dashboard.VectorPickCancelCallback = nil
@@ -1326,13 +1269,11 @@ function Dashboard.StartVectorPick(onSelect, onCancel)
 	Dashboard.VectorPickCancelCallback = onCancel
 	hook.Add("HUDPaint", "Noir.Dashboard.VectorPick", function()
 		if not Dashboard.VectorPickActive then return end
-		-- Draw crosshair hint
 		local scrW, scrH = ScrW(), ScrH()
 		draw.SimpleText(
 			"Attack to select position (Secondary attack or ESC to cancel)", "DermaDefaultBold",
 			scrW / 2, scrH - 100, Color(255, 255, 255), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER
 		)
-		-- Draw target position
 		local tr = LocalPlayer():GetEyeTrace()
 		if tr.Hit then
 			local pos = tr.HitPos:ToScreen()
@@ -1379,7 +1320,5 @@ function Dashboard.StopVectorPick()
 	hook.Remove("KeyPress", "Noir.Dashboard.VectorPick")
 end
 
--- Console command
 concommand.Add("noir_dashboard", function() Dashboard.Show() end, nil, "Open Noir Dashboard")
--- Load saved values on init
 Dashboard.Load()

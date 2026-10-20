@@ -2,13 +2,10 @@
 NDL.injections = NDL.injections or {}
 NDL.originalFuncs = NDL.originalFuncs or {}
 NDL.traces = NDL.traces or {}
--- Cap on retained trace records per traced function. Tracers keep every call's
--- args/returns/traceback; without a bound this grows forever on a hot function
--- (and pins any captured entities/tables). Oldest records are dropped past this.
+-- Tracers keep every call's args, returns and traceback, which on a hot function would
+-- grow forever and pin whatever it captured. Oldest records are dropped past this.
 NDL.MaxTraceRecords = NDL.MaxTraceRecords or 1000
 
--- Append a trace record for a traced function, dropping the oldest once the
--- per-function cap is exceeded so the history stays bounded.
 local function pushTrace(originalFunc, TraceData)
 	local records = NDL.traces[originalFunc]
 	records[#records + 1] = TraceData
@@ -33,9 +30,9 @@ function NDL.MakeArgsFilter(originalFunc, filterFunc)
 	end
 end
 
--- This one makes a call tracer with all kinds of metrics and calls additionalCallback with data after call.
--- Passing a number as the last argument (in place of, or after, additionalCallback) limits how many
--- calls are traced; once the limit is reached the original function is called directly without tracing.
+-- A call tracer collecting metrics, calling additionalCallback with the data afterwards.
+-- A trailing number limits how many calls are traced; past the limit the original is
+-- called directly, untraced.
 function NDL.MakeCallTracer(originalFunc, name, additionalCallback, limit)
 	if isnumber(additionalCallback) then
 		limit = additionalCallback
@@ -81,8 +78,8 @@ function NDL.MakeCallTracer(originalFunc, name, additionalCallback, limit)
 	end
 end
 
--- Passing a number as the last argument (in place of, or after, additionalCallback) limits how many
--- errors are traced; once the limit is reached the original function is called directly.
+-- A trailing number limits how many errors are traced; past the limit the original is
+-- called directly.
 function NDL.MakeErrorTracer(originalFunc, name, additionalCallback, limit)
 	if isnumber(additionalCallback) then
 		limit = additionalCallback
@@ -125,10 +122,9 @@ function NDL.MakeErrorTracer(originalFunc, name, additionalCallback, limit)
 	end
 end
 
--- Basically replace the original with new func and store the original for future referance.
--- Injects stack: injecting over an existing inject pushes onto a per-(table, func) stack so overlapping
--- injects can be unwound one layer at a time. NDL.originalFuncs[toInject] remembers whatever was in place
--- (an original or a previous inject) so restoring returns exactly the layer below.
+-- Injects stack: injecting over an existing inject pushes onto a per-(table, func) stack
+-- so overlapping injects unwind one layer at a time. NDL.originalFuncs[toInject]
+-- remembers whatever was in place, so restoring returns exactly the layer below.
 function NDL.Inject(targetTbl, funcName, toInject)
 	local original = rawget(targetTbl, funcName)
 	if not original then return NDL.Error("Attempt to inject non-existent function") end
@@ -140,9 +136,8 @@ function NDL.Inject(targetTbl, funcName, toInject)
 	rawset(targetTbl, funcName, toInject)
 end
 
--- Pops the top inject layer, restoring the table entry to whatever was underneath it.
--- Trace history is retained by design: restoring an inject leaves NDL.traces alone so
--- captured calls survive teardown for later inspection. Call NDL.WipeTraces to free it.
+-- Pops the top inject layer. Trace history is retained by design, so captured calls
+-- survive teardown for later inspection -- NDL.WipeTraces frees it.
 function NDL.RestoreInject(targetTbl, funcName)
 	local tblInjects = NDL.injections[targetTbl]
 	if not tblInjects then return end
@@ -154,11 +149,10 @@ function NDL.RestoreInject(targetTbl, funcName)
 	if #stack == 0 then tblInjects[funcName] = nil end
 end
 
--- Trace history is retained by design here too; use NDL.WipeTraces to free it.
+-- Trace history is retained here too.
 function NDL.RestoreAllInjects()
 	for targetTbl, funcs in pairs(NDL.injections) do
 		for funcName, stack in pairs(funcs) do
-			-- Restore straight to the bottom-most original and drop every layer's bookkeeping.
 			if stack[1] then rawset(targetTbl, funcName, NDL.originalFuncs[stack[1]]) end
 			for _, injected in ipairs(stack) do
 				NDL.originalFuncs[injected] = nil
@@ -169,16 +163,16 @@ function NDL.RestoreAllInjects()
 	NDL.injections = {}
 end
 
--- Drop all retained trace history, freeing anything (entities/tables) it pinned.
--- Traces are kept across inject restores by default, so this is the explicit way to reclaim them.
+-- Frees whatever the traces pinned. The explicit counterpart to traces surviving an
+-- inject restore.
 function NDL.WipeTraces()
 	NDL.traces = {}
 end
 
--- C++-detour style: the detour receives the original (the trampoline) as its first argument and
--- returns whatever the caller should get. Pass through with `return original(...)`; replace by
--- returning your own values; suppress by returning nothing. An error in the detour propagates to
--- the caller, so a broken detour fails the call rather than silently falling back to the original.
+-- C++-detour style: the detour receives the original as its first argument and returns
+-- whatever the caller should get. Pass through with `return original(...)`, replace by
+-- returning your own values, suppress by returning nothing. An error propagates to the
+-- caller, so a broken detour fails the call rather than silently falling through.
 function NDL.Detour(targetTbl, funcName, detourFunc)
 	local original = rawget(targetTbl, funcName)
 	NDL.Inject(targetTbl, funcName, function(...)
@@ -203,14 +197,12 @@ function NDL.TraceOneCall(targetTbl, funcName, name)
 	end))
 end
 
--- Concommand to restore all funcs in case of big bork. Superadmin-gated on the
--- server like every other state-mutating concommand (these mutate shared server
--- injection/trace state); client-side invocation only touches the local realm.
+-- Escape hatch for when injection state is beyond repair. Superadmin-gated on the
+-- server since it mutates shared state there; client-side it's local only.
 concommand.Add("ndl_restoreall", function(ply)
 	if SERVER and IsValid(ply) and not ply:IsSuperAdmin() then return end
 	NDL.RestoreAllInjects()
 end)
--- Concommand to drop all retained trace history from memory.
 concommand.Add("ndl_wipetraces", function(ply)
 	if SERVER and IsValid(ply) and not ply:IsSuperAdmin() then return end
 	NDL.WipeTraces()

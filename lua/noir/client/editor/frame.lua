@@ -2,11 +2,9 @@ local Editor = Noir.Editor or {}
 Noir.Editor = Editor
 Editor.UI = Editor.UI or {}
 
--- Fade the frame together with its content panels when focus is lost. Monaco and the
--- REPL panels are DHTML (chromium) and don't inherit the frame's alpha, so each tab
--- type sets its own via SetAlpha. Applying it to every session (not just the active
--- one) keeps the shared Monaco panel in sync no matter which tab is active; hidden
--- panels don't care.
+-- Monaco and the REPL panels are DHTML and don't inherit the frame's alpha, so each
+-- tab type sets its own. Applied to every session rather than just the active one, so
+-- the shared Monaco panel stays in sync whichever tab is up.
 function Editor.SetFocusAlpha(hasFocus)
 	local a = hasFocus and 255 or 190
 	if IsValid(Editor.Frame) then Editor.Frame:SetAlpha(a) end
@@ -16,15 +14,15 @@ function Editor.SetFocusAlpha(hasFocus)
 	end
 end
 
--- A content panel's DHTML child (chromium) doesn't inherit the frame's alpha, so route
--- its focus changes back through SetFocusAlpha. Shared by every DHTML content panel.
+-- A DHTML child doesn't inherit the frame's alpha, so route its focus changes back
+-- through SetFocusAlpha.
 function Editor.WireFocusAlpha(htmlPanel)
 	if not IsValid(htmlPanel) then return end
 	htmlPanel.OnFocusChanged = function(_, hasFocus) Editor.SetFocusAlpha(hasFocus) end
 end
 
--- Let dragging `panel` move the frame while it isn't maximized (full-bleed content
--- panels cover the title-bar area). Shared by the Monaco and console panels.
+-- Full-bleed content panels cover the title-bar area, so they double as drag handles
+-- while the frame isn't maximized.
 function Editor.WireFrameDrag(panel)
 	panel.OnMousePressed = function(_, ...)
 		if not Editor.Frame.Maximized then Editor.Frame:OnMousePressed(...) end
@@ -35,10 +33,8 @@ function Editor.WireFrameDrag(panel)
 	end
 end
 
--- True once the Monaco editor and every tab type's content panel have finished
--- loading. The loading overlay stays up until this returns true. Bespoke panels are
--- created inside monaco.OnReady, so this naturally waits for Monaco to load first and
--- then for each restored/opened panel to catch up (via the type's IsReady).
+-- Gates the loading overlay. Bespoke panels are created inside monaco.OnReady, so this
+-- naturally waits for Monaco first and then for each restored panel to catch up.
 function Editor.AllPanelsReady()
 	if not (IsValid(Editor.MonacoPanel) and Editor.MonacoPanel.Ready) then return false end
 	for _, session in ipairs(Editor.Sessions) do
@@ -49,13 +45,11 @@ function Editor.AllPanelsReady()
 	return true
 end
 
--- When `preload` is true the frame is built but kept hidden (no MakePopup, no input
--- grab, no game-UI dimming). It exists only to warm up the Monaco/console DHTML pages
--- so the first real Editor.Show() is instant. Editor.Show() reuses the same frame and
--- makes it a popup on demand.
+-- With `preload` the frame is built but kept hidden -- no MakePopup, no input grab, no
+-- game-UI dimming -- purely to warm the DHTML pages. Editor.Show() reuses it and makes
+-- it a popup on demand.
 function Editor.UI.CreateFrame(preload)
-	-- There is alot of hacky vgui stuff here
-	-- im just trying to get as close to vs-code look as possible
+	-- A lot of hacky vgui below, chasing the VS Code look.
 	if not Editor.Config or Noir.DEBUG then Editor.Storage.LoadConfig() end
 	local frame = vgui.Create("DFrame")
 	frame:SetSkin("Noir")
@@ -136,18 +130,16 @@ function Editor.UI.CreateFrame(preload)
 	Editor.Frame = frame
 	Editor.UI.BuildMenuBar(frame)
 
-	-- VSCode-style activity bar + sidebar. The activity bar is a thin strip of icon
-	-- buttons (one per registered view); the sidebar hosts the active view's content.
-	-- Views register through Editor.Sidebar.RegisterView (the Explorer is registered in
-	-- sidebar.lua). Both dock LEFT, activity bar first so it sits furthest left.
-	-- They are docked before the tab scroller so they span the full content height (up
-	-- to the menu bar) and the tab strip only covers the editor area to their right.
+	-- Activity bar (one icon button per registered view) plus the sidebar hosting the
+	-- active view. Both dock LEFT, activity bar first so it sits furthest left, and both
+	-- before the tab scroller so they span the full content height and the tab strip only
+	-- covers the editor area to their right.
 	local activityBar = frame:Add("DPanel")
 	activityBar:SetSkin("Noir")
 	activityBar:SetWide(44)
 	activityBar:Dock(LEFT)
-	-- Negative left/bottom margins pull the bar flush against the frame's border, the
-	-- same compensation the Monaco/scroller panels use (the frame insets content ~5px).
+	-- The frame insets content ~5px, so negative margins pull the bar flush against its
+	-- border -- the same compensation the Monaco and scroller panels use.
 	activityBar:DockMargin(-5, 0, 0, -5)
 	activityBar:SetBackgroundColor(Color(45, 45, 45))
 	Editor.Sidebar.ActivityBar = activityBar
@@ -162,8 +154,7 @@ function Editor.UI.CreateFrame(preload)
 	sidebarHeader:Dock(TOP)
 	sidebarHeader:SetTall(24)
 	sidebarHeader:SetBackgroundColor(Color(30, 30, 30))
-	-- Header layout (docked RIGHT first so the label takes the remaining FILL space):
-	-- a persistent hide button, then a per-view action holder, then the title label.
+	-- Docked RIGHT first so the title label takes the remaining FILL space.
 	local hideBtn = sidebarHeader:Add("DButton")
 	hideBtn:Dock(RIGHT)
 	hideBtn:SetText("")
@@ -188,15 +179,12 @@ function Editor.UI.CreateFrame(preload)
 	sidebarLabel:SetTextColor(Color(200, 200, 200))
 	sidebarLabel:SetText("")
 	Editor.Sidebar.HeaderLabel = sidebarLabel
-	-- View content lives here; each registered view docks FILL and is shown/hidden.
 	local sidebarContent = sidebar:Add("DPanel")
 	sidebarContent:Dock(FILL)
 	sidebarContent:SetPaintBackground(false)
 	Editor.Sidebar.Content = sidebarContent
 	sidebar:SetVisible(Editor.Config.sidebarVisible ~= false)
-	-- Drag handle for resizing the sidebar. Docked LEFT right after the sidebar so it
-	-- sits on its right edge; dragging sets sidebarWidth (clamped between a sane minimum
-	-- and the available frame width) and re-lays out the frame so the editor reflows.
+	-- Docked LEFT right after the sidebar so it sits on its right edge.
 	local resizer = frame:Add("DPanel")
 	resizer:SetWide(4)
 	resizer:Dock(LEFT)
@@ -236,7 +224,6 @@ function Editor.UI.CreateFrame(preload)
 
 	Editor.Sidebar.RebuildActivityBar()
 	Editor.Sidebar.ActivateView(Editor.Config.activeSidebarView or "explorer", true)
-	-- Tab strip: docked TOP after the sidebar, so it only spans the editor area.
 	local scroller = frame:Add("DHorizontalScroller")
 	scroller:Dock(TOP)
 	scroller:DockMargin(0, -5, -5, 0)
@@ -249,11 +236,9 @@ function Editor.UI.CreateFrame(preload)
 		surface.DrawRect(0, 0, w, h)
 	end
 
-	-- VSCode-style scroll indicator: a thin bar at the bottom edge of the tab
-	-- strip showing the scroll position. Only drawn while the strip overflows.
-	-- It's bumped to full opacity by Editor.Tab.BumpScrollIndicator (on tab
-	-- add/close/activate), held visible while the strip is hovered, and fades
-	-- out otherwise. Drawn in PaintOver so it sits on top of the tab panels.
+	-- Only drawn while the strip overflows. Bumped to full opacity by
+	-- Editor.Tab.BumpScrollIndicator, held visible while hovered, and faded out
+	-- otherwise. In PaintOver so it sits on top of the tab panels.
 	scroller.ScrollIndicatorAlpha = 0
 	scroller.PaintOver = function(self, w, h)
 		local canvas = self.pnlCanvas
@@ -300,14 +285,11 @@ function Editor.UI.CreateFrame(preload)
 	monaco.StatusButton:DockMargin(0, 0, 108, 0)
 	monaco.ErrorList:DockMargin(0, 0, 14, 0)
 	monaco:SetCursor("sizenwse")
-	-- REPL panels are now created per-console in Editor.Console.CreateTab()
 	Editor.WireFrameDrag(monaco)
 	monaco.OnReady = function()
-		-- Clear existing tabs and any bespoke content panels from a previous build
-		-- (script-reload case). Teardown is dispatched through each session's tab type
-		-- (its Destroy removes the panel and clears the type's own tracking), so new tab
-		-- types are cleaned up without adding a branch here. Editor (Monaco) sessions are
-		-- rebuilt by LoadSessions below, so their Destroy is skipped.
+		-- Clear tabs and bespoke panels left by a previous build (script reload).
+		-- Teardown goes through each session's tab type, so a new type needs no branch
+		-- here. Monaco sessions are rebuilt by LoadSessions below, so they're skipped.
 		for _, tab in ipairs(Editor.Tab.Panels or {}) do
 			if IsValid(tab) then tab:Remove() end
 		end
@@ -318,44 +300,36 @@ function Editor.UI.CreateFrame(preload)
 			if not def.caps.monaco and def.Destroy then def.Destroy(session) end
 		end
 
-		-- Always load sessions fresh from file
 		Editor.Storage.LoadSessions()
 		for _, session in ipairs(Editor.Sessions) do
 			Editor.Tab.Add(session)
-			-- Rebuild the bespoke content panel for restored panel sessions (console
-			-- REPLs, SQL tabs, ...) via their tab type's Build. Editor sessions are handed
-			-- to Monaco in a batch through LoadSessions below, so they don't build here.
-			-- SQL tabs reopen empty -- only their name/target/history persist.
+			-- Editor sessions go to Monaco in a batch via LoadSessions below, so only the
+			-- panel sessions build here. SQL tabs reopen empty -- only their name, target
+			-- and history persist.
 			local def = Editor.TabTypes.Get(session)
 			if not def.caps.monaco and def.Build then def.Build(session, frame) end
 		end
 
 		Editor.IsReady = true
-		-- Execute any actions that were queued while waiting for ready
 		for _, fn in ipairs(Editor.PendingOnReady) do
 			fn()
 		end
 
 		Editor.PendingOnReady = {}
-		-- Validate activeSession exists
 		local activeSession = Editor.Config.activeSession
 		if not activeSession or not Editor.SessionsByName[activeSession] then
 			activeSession = Editor.Sessions[1] and Editor.Sessions[1].name or "Welcome"
 			Editor.Config.activeSession = activeSession
 		end
 
-		-- Filter out panel sessions (consoles / SQL tabs) for Monaco -- it only
-		-- handles editor documents.
 		local editorSessions = {}
 		for _, session in ipairs(Editor.Sessions) do
 			if not Editor.Session.IsPanel(session) then table.insert(editorSessions, session) end
 		end
 
-		-- Monaco only knows editor sessions. If the active tab is a panel tab (e.g.
-		-- the Main Console or an SQL tab), pointing Monaco's newActive at it triggers
-		-- a JS-side "Cant find session named ..." error, so hand Monaco the first
-		-- editor session instead. Editor.Tab.SetActive below still shows the correct
-		-- panel.
+		-- Pointing Monaco's newActive at a panel tab triggers a JS-side "Cant find
+		-- session named ..." error, so hand it the first editor session instead.
+		-- Editor.Tab.SetActive below still shows the correct panel.
 		local monacoActive = activeSession
 		local activeObj = Editor.SessionsByName[activeSession]
 		if not activeObj or Editor.Session.IsPanel(activeObj) then
@@ -363,9 +337,8 @@ function Editor.UI.CreateFrame(preload)
 		end
 
 		monaco:LoadSessions(editorSessions, monacoActive)
-		-- Set the active tab (noJS=true since Monaco already has the session from LoadSessions)
+		-- noJS: Monaco already has the session from LoadSessions.
 		Editor.Tab.SetActive(activeSession, true)
-		-- monaco:CloseSession("Unnamed")
 		Editor.RegisterActions(monaco)
 		monaco:RequestFocus()
 	end
@@ -387,8 +360,8 @@ function Editor.UI.CreateFrame(preload)
 
 	monaco.OnCode = function(_, code)
 		if not Editor.ActiveSession then return end
-		-- Monaco is hidden while a panel tab (console / SQL) is active; anything
-		-- arriving here is a background model swap, not a user edit -- don't clobber it.
+		-- Monaco is hidden while a panel tab is active, so anything arriving here is a
+		-- background model swap rather than a user edit.
 		if Editor.Session.IsPanel(Editor.ActiveSession) then return end
 		local modified = Editor.ActiveSession.SavedCode ~= code
 		Editor.ActiveSession.code = code
@@ -408,8 +381,6 @@ function Editor.UI.CreateFrame(preload)
 		Editor.SetFocusAlpha(hasFocus)
 	end
 
-	-- Single loading screen over the whole frame; removes itself once the Monaco
-	-- editor and any open console panels are all ready (see Editor.AllPanelsReady).
 	local loadingOverlay = frame:Add("NoirLoadingOverlay")
 	loadingOverlay:SetReadyCheck(Editor.AllPanelsReady)
 	Editor.LoadingOverlay = loadingOverlay

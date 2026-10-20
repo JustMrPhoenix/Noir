@@ -6,13 +6,9 @@ Autorun.Initialized = false
 Autorun.CrashDetected = false
 Autorun.DashboardRegistered = false
 local SAVE_FILE = Noir.STORAGE_PATH .. "autorun.json"
--- Available execution realms for a script. Each script carries its own `target`;
--- there is no global run target. We deliberately don't offer "all clients"/networked
--- shared targets — those would require running on every joining player, which autorun
--- doesn't manage. "shared" here just means local + server.
---   self   -> local only (Noir.RunCode)
---   server -> server only (Noir.SendCode "server")
---   shared -> local AND server
+-- Each script carries its own target; there is no global one. "all clients" and the
+-- networked shared target aren't offered -- they'd mean running on every joining
+-- player, which autorun doesn't manage -- so "shared" here means local + server.
 Autorun.Realms = {
 	{
 		value = "self",
@@ -31,7 +27,6 @@ Autorun.Realms = {
 	}
 }
 Autorun.DefaultRealm = "self"
--- Human-readable label for a script's realm
 function Autorun.RealmLabel(target)
 	for _, realm in ipairs(Autorun.Realms) do
 		if realm.value == target then return realm.label end
@@ -39,7 +34,6 @@ function Autorun.RealmLabel(target)
 	return target or Autorun.RealmLabel(Autorun.DefaultRealm)
 end
 
--- Load autorun configuration
 function Autorun.Load()
 	if not file.Exists(SAVE_FILE, "DATA") then
 		Autorun.Scripts = {}
@@ -60,7 +54,7 @@ function Autorun.Load()
 
 	Autorun.Scripts = data.scripts or {}
 	Autorun.Enabled = data.enabled ~= false
-	-- Crash detection: if wasRunning is true, it means we crashed during autorun
+	-- A surviving wasRunning flag means the game died mid-autorun.
 	if data.wasRunning then
 		Autorun.CrashDetected = true
 		Autorun.Enabled = false
@@ -69,7 +63,6 @@ function Autorun.Load()
 	end
 end
 
--- Save autorun configuration
 function Autorun.Save()
 	local data = {
 		scripts = Autorun.Scripts,
@@ -80,19 +73,16 @@ function Autorun.Save()
 	file.Write(SAVE_FILE, util.TableToJSON(data, Noir.DEBUG))
 end
 
--- Mark autorun as started (for crash detection)
 function Autorun.MarkRunning()
 	Autorun.Running = true
 	Autorun.Save()
 end
 
--- Mark autorun as completed (clears crash detection flag)
 function Autorun.MarkCompleted()
 	Autorun.Running = false
 	Autorun.Save()
 end
 
--- Check if a file is in the autorun list
 function Autorun.IsAutorun(path, fileName)
 	for _, script in ipairs(Autorun.Scripts) do
 		if script.path == path and script.file == fileName then return true end
@@ -100,7 +90,6 @@ function Autorun.IsAutorun(path, fileName)
 	return false
 end
 
--- Add a script to autorun (with an optional execution realm, defaults to "self")
 function Autorun.Add(path, fileName, target)
 	if Autorun.IsAutorun(path, fileName) then return false end
 	table.insert(Autorun.Scripts, {
@@ -113,7 +102,6 @@ function Autorun.Add(path, fileName, target)
 	return true
 end
 
--- Remove a script from autorun
 function Autorun.Remove(path, fileName)
 	for i, script in ipairs(Autorun.Scripts) do
 		if script.path == path and script.file == fileName then
@@ -125,7 +113,6 @@ function Autorun.Remove(path, fileName)
 	return false
 end
 
--- Toggle a script's autorun status
 function Autorun.Toggle(path, fileName, target)
 	if Autorun.IsAutorun(path, fileName) then
 		return Autorun.Remove(path, fileName), false
@@ -134,23 +121,19 @@ function Autorun.Toggle(path, fileName, target)
 	end
 end
 
--- Read file content
 function Autorun.ReadFile(path, fileName)
 	local content = file.Read(fileName, path)
 	if not content then return nil, Format("Could not read file [%s] %s", path, fileName) end
 	return content
 end
 
--- Run a single autorun script. Realm decides where it runs:
---   self -> local, server -> server, shared -> both.
 function Autorun.RunScript(script, callback)
 	local identifier = string.GetFileFromFilename(script.file) or script.file
 	local target = script.target or Autorun.DefaultRealm
 	local runLocal = target == "self" or target == "shared"
 	local runServer = target == "server" or target == "shared"
-	-- Read file content if any part needs it. Files in the game's lua folder
-	-- (workshop addons, gamemodes, etc.) often aren't readable via file.Read, so
-	-- the local part compiles them with CompileFile instead and skips the read.
+	-- Files in the game's lua folder often aren't readable via file.Read, so the local
+	-- part compiles them with CompileFile instead and skips the read entirely.
 	local content
 	if runServer or (runLocal and script.path ~= "LUA") then
 		local err
@@ -162,7 +145,6 @@ function Autorun.RunScript(script, callback)
 		end
 	end
 
-	-- Local execution
 	if runLocal then
 		local success, result
 		if script.path == "LUA" then
@@ -186,9 +168,8 @@ function Autorun.RunScript(script, callback)
 		end
 	end
 
-	-- Server execution. SendCode throws on an unreachable target (server without
-	-- Noir and no GCompute/luadev fallback); autorun runs during Noir.Load with the
-	-- crash-detection flag set, so let that abort the script rather than the load.
+	-- SendCode throws on an unreachable target. Autorun runs during Noir.Load with the
+	-- crash-detection flag set, so let that abort the script rather than the whole load.
 	if runServer then
 		local sent, sendErr = pcall(Noir.SendCode, content, "server", identifier)
 		if not sent then
@@ -201,7 +182,6 @@ function Autorun.RunScript(script, callback)
 	return true
 end
 
--- Run all autorun scripts
 function Autorun.RunAll(callback)
 	if #Autorun.Scripts == 0 then
 		Noir.Msg("Autorun: No scripts to run\n")
@@ -209,7 +189,6 @@ function Autorun.RunAll(callback)
 		return
 	end
 
-	-- Mark as running for crash detection
 	Autorun.MarkRunning()
 	local total = #Autorun.Scripts
 	local completed = 0
@@ -217,7 +196,6 @@ function Autorun.RunAll(callback)
 	Noir.Msg("Autorun: Running ", total, " script(s)...\n")
 	local function runNext(index)
 		if index > total then
-			-- Mark as completed (clears crash detection flag)
 			Autorun.MarkCompleted()
 			Noir.Msg("Autorun: Completed ", completed, "/", total, " scripts")
 			if errors > 0 then Noir.Msg(" (", errors, " errors)") end
@@ -235,7 +213,6 @@ function Autorun.RunAll(callback)
 				errors = errors + 1
 			end
 
-			-- Small delay between scripts to avoid overwhelming
 			timer.Simple(0.1, function() runNext(index + 1) end)
 		end)
 	end
@@ -243,13 +220,11 @@ function Autorun.RunAll(callback)
 	runNext(1)
 end
 
--- Called when Noir is fully loaded
 function Autorun.Initialize()
 	if Autorun.Initialized then return end
 	Autorun.Initialized = true
-	-- Ensure dashboard is registered first (safety check)
 	if not Autorun.DashboardRegistered then Autorun.RegisterDashboard() end
-	-- Skip autorun if crash was detected (warning already shown on load)
+	-- The warning was already shown on load.
 	if Autorun.CrashDetected then return end
 	if not Autorun.Enabled then
 		Noir.Debug("Autorun: Disabled, skipping\n")
@@ -261,22 +236,17 @@ function Autorun.Initialize()
 		return
 	end
 
-	-- Delay autorun slightly to let everything initialize
 	timer.Simple(0.5, function() Autorun.RunAll() end)
 end
 
--- Get display name for a script
 function Autorun.GetDisplayName(script)
 	return Format("[%s] [%s] %s", Autorun.RealmLabel(script.target), script.path, script.file)
 end
 
--- Register Dashboard settings
 function Autorun.RegisterDashboard()
-	-- Unregister first if already registered (for re-registration after crash warning)
 	if Autorun.DashboardRegistered then Noir.Dashboard.Unregister("Autorun") end
 	local scriptSuggestions = function()
 		local suggestions = {}
-		-- Add recent files from editor config
 		if Noir.Editor and Noir.Editor.Config and Noir.Editor.Config.recentFiles then
 			for _, recent in ipairs(Noir.Editor.Config.recentFiles) do
 				table.insert(suggestions, {
@@ -293,7 +263,6 @@ function Autorun.RegisterDashboard()
 	end
 
 	local settings = {}
-	-- Show crash warning if detected
 	if Autorun.CrashDetected then
 		table.insert(settings, {
 			key = "crashWarning",
@@ -306,9 +275,8 @@ function Autorun.RegisterDashboard()
 				Autorun.Enabled = true
 				Autorun.Save()
 				Noir.Msg("Autorun: Crash warning acknowledged. Autorun re-enabled.\n")
-				-- Defer the dashboard rebuild out of this DoClick: RegisterDashboard
-				-- refreshes the tabs, destroying the panel this button lives in, which
-				-- we can't safely do while its own click handler is still running.
+				-- Deferred: RegisterDashboard refreshes the tabs, destroying the panel this
+				-- button lives in, which can't happen inside its own click handler.
 				timer.Simple(0.1, function() Autorun.RegisterDashboard() end)
 			end
 		})
@@ -341,7 +309,6 @@ function Autorun.RegisterDashboard()
 		default = {},
 		suggestOptions = scriptSuggestions,
 		itemValidator = function(text)
-			-- Accept format like "[PATH] filename" or just filename (assumes DATA)
 			local path, filename = string.match(text, "^%[([^%]]+)%]%s*(.+)$")
 			if path and filename then
 				return {
@@ -350,7 +317,6 @@ function Autorun.RegisterDashboard()
 					target = Autorun.DefaultRealm
 				}
 			end
-			-- Assume DATA path if not specified
 			return {
 				path = "DATA",
 				file = text,
@@ -363,8 +329,7 @@ function Autorun.RegisterDashboard()
 			end
 			return tostring(item)
 		end,
-		-- Per-script realm picker (right-click menu submenu). The callback mutates the
-		-- item in place; the dashboard re-saves the list and refreshes afterwards.
+		-- The callback mutates the item in place; the dashboard re-saves and refreshes.
 		itemActions = function(item)
 			if not istable(item) then return end
 			local submenu = {}
@@ -391,7 +356,6 @@ function Autorun.RegisterDashboard()
 		description = "Configure scripts to run automatically when Noir starts"
 	})
 
-	-- Sync Dashboard values with Autorun state
 	Noir.Dashboard.OnChange("Autorun", "enabled", function(value)
 		Autorun.Enabled = value
 		Autorun.Save()
@@ -402,16 +366,12 @@ function Autorun.RegisterDashboard()
 		Autorun.Save()
 	end)
 
-	-- Initialize Dashboard values from saved config
 	if Autorun.Enabled ~= nil then Noir.Dashboard.Set("Autorun", "enabled", Autorun.Enabled, true) end
 	if #Autorun.Scripts > 0 then Noir.Dashboard.Set("Autorun", "scripts", Autorun.Scripts, true) end
 	Autorun.DashboardRegistered = true
 end
 
--- Initialize
 Autorun.Load()
--- Dashboard registration is deferred to Noir.Load() so all native tabs
--- (FileSearch, Editor, Output) register before the Autorun tab, and any
--- tabs registered by autorun scripts land after all of Noir's own tabs.
--- Clear running flag on clean shutdown
+-- Dashboard registration is deferred to Noir.Load() so every native tab registers
+-- before the Autorun tab, and tabs registered by autorun scripts land after ours.
 hook.Add("ShutDown", "NoirAutorunShutdown", function() if Autorun.Running then Autorun.MarkCompleted() end end)

@@ -2,18 +2,15 @@ local Editor = Noir.Editor or {}
 Noir.Editor = Editor
 Editor.Tab = Editor.Tab or {}
 
--- Paint the tab close button's "X" (Marlett "r"), with a hover highlight box behind
--- it. Shared by the two close-button Paint variants (with/without a modified dot).
+-- Shared by the two close-button Paint variants, with and without a modified dot.
 local function paintCloseX(btn, w, h)
 	if btn:IsHovered() then draw.RoundedBox(3, 0, 0, w, h, Color(90, 90, 90, btn:GetAlpha())) end
 	draw.DrawText("r", "Marlett", w / 2, 2, Color(255, 255, 255, btn:GetAlpha()), TEXT_ALIGN_CENTER)
 end
 
--- Register a session in the model, build its content panel via its tab type, and add
--- its tab-strip button. The single creation path shared by every tab kind's CreateTab
--- (Editor.Session.Create, Console.CreateTab, Database.CreateTab). The restore path in
--- frame.lua doesn't use this -- it rebuilds tabs/panels directly (editor sessions batch
--- through monaco:LoadSessions).
+-- The single creation path shared by every tab kind's CreateTab. The restore path in
+-- frame.lua doesn't use this -- it rebuilds tabs and panels directly, batching editor
+-- sessions through monaco:LoadSessions.
 function Editor.Tab.Open(session)
 	table.insert(Editor.Sessions, session)
 	Editor.SessionsByName[session.name] = session
@@ -24,12 +21,9 @@ function Editor.Tab.Open(session)
 	return session
 end
 
--- Show the active session's content panel and hide every other session's. Dispatches
--- to each tab type's Activate/Deactivate, so any registered type slots in without a
--- special case here. Deactivating all non-active sessions (rather than tracking the
--- previous one) keeps things robust on the first activation and after a tab is closed.
--- `noJS` is passed through to Activate (the editor type skips a redundant Monaco
--- SetSession on restore).
+-- Deactivates every non-active session rather than tracking the previous one, which
+-- keeps it robust on the first activation and after a tab is closed. `noJS` passes
+-- through to Activate, where the editor type uses it to skip a redundant SetSession.
 function Editor.Tab.SetContentPanel(session, noJS)
 	local def = Editor.TabTypes.Get(session)
 	for _, s in ipairs(Editor.Sessions) do
@@ -39,10 +33,9 @@ function Editor.Tab.SetContentPanel(session, noJS)
 		end
 	end
 
-	-- The editor type's Monaco panel is a single shared instance, visible by default.
-	-- When the active tab is a bespoke panel, hide Monaco explicitly -- the loop above
-	-- only covers it if some editor session happens to still be open (it isn't, e.g.
-	-- right after the last editor tab is closed next to a console/SQL tab).
+	-- Monaco is a single shared instance, visible by default, and the loop above only
+	-- hides it while some editor session is still open -- which it isn't right after the
+	-- last editor tab is closed next to a panel tab.
 	if not def.caps.monaco then
 		local editorDef = Editor.TabTypes.Get(Editor.SessionType.Editor)
 		if editorDef.Deactivate then editorDef.Deactivate() end
@@ -71,9 +64,7 @@ function Editor.Tab.SwitchTo(index)
 	if Editor.Sessions[index] then Editor.Tab.SetActive(Editor.Sessions[index].name) end
 end
 
--- Flash the tab strip's scroll indicator back to full opacity. Called on tab
--- add/close/activate so the user gets a brief cue of where they are in an
--- overflowing strip; it then decays on its own (see scroller.PaintOver).
+-- A brief cue of where you are in an overflowing strip; it decays on its own.
 function Editor.Tab.BumpScrollIndicator()
 	local scroller = Editor.Tab.Scroller
 	if not IsValid(scroller) then return end
@@ -92,8 +83,6 @@ function Editor.Tab.Add(session)
 	session.TabPanel = pnl
 	table.insert(Editor.Tab.Panels, pnl)
 	local image = vgui.Create("DImage", pnl)
-	-- File-type icon (terminal / gun / brick / page); modified state is shown on the
-	-- close button as a VSCode-style dot, not here.
 	image:SetImage(Editor.Session.IconFor(session))
 	image:SizeToContents()
 	image:DockMargin(10, 10, -10, 10)
@@ -114,7 +103,7 @@ function Editor.Tab.Add(session)
 	closeButton:DockMargin(0, 10, 5, 10)
 	closeButton.BackgroundColor = Color(0, 0, 0, 0)
 	if not caps.modified then
-		-- No modified indicator (bespoke panel tabs): always show X on hover
+		-- Bespoke panel tabs have no modified state, so the X always shows on hover.
 		closeButton.Paint = function(_, w, h)
 			if not pnl.IsActive and not pnl:IsHovered() and not closeButton:IsHovered() then return end
 			paintCloseX(closeButton, w, h)
@@ -124,8 +113,6 @@ function Editor.Tab.Add(session)
 		closeButton.Paint = function(_, w, h)
 			local hovered = pnl:IsHovered() or closeButton:IsHovered()
 			if not pnl.IsActive and not hovered and not session.Modified then return end
-			-- Unsaved and not hovered -> VSCode-style round dot; otherwise the X (with a
-			-- highlight box when the button itself is hovered).
 			if session.Modified and not hovered then
 				local alpha = closeButton:GetAlpha()
 				local r = 4
@@ -152,7 +139,6 @@ function Editor.Tab.Add(session)
 	pnl.OnMousePressed = function(_, keyCode)
 		if keyCode == MOUSE_LEFT then
 			Editor.Tab.SetActive(session.name)
-			-- Double-click rename, only for types that allow it (rename cap).
 			if caps.rename and pnl.LastLeftClick and (CurTime() - pnl.LastLeftClick) < 0.5 then
 				Derma_StringRequest("Rename", "Enter a new name", session.name, function(newName)
 					if Editor.SessionsByName[newName] then
@@ -175,12 +161,10 @@ function Editor.Tab.Add(session)
 			Editor.Tab.Menu.session = session
 			Editor.Tab.Menu.copyPathOption:SetDisabled(session.file == nil or not caps.file)
 			Editor.Tab.Menu.copyRelPathOption:SetDisabled(session.file == nil or not caps.file)
-			-- Reflect the current effective entity type on the submenu label.
 			if Editor.Tab.Menu.entTypeParent then
 				Editor.Tab.Menu.entTypeParent:SetDisabled(not caps.entType)
 				Editor.Tab.Menu.entTypeParent:SetText("Entity Type: " .. (Editor.Session.GetEntType(session) or "None"))
 			end
-			-- Update autorun option
 			if session.file and caps.file then
 				Editor.Tab.Menu.autorunOption:SetDisabled(false)
 				local isAutorun = Noir.Autorun.IsAutorun(session.file[1], session.file[2])
@@ -191,9 +175,8 @@ function Editor.Tab.Add(session)
 				Editor.Tab.Menu.autorunOption:SetText("Add to Autorun")
 			end
 
-			-- Let the session's tab type contribute extra items (optional). Drop any
-			-- from a previous open so they don't stack on the shared menu; new options
-			-- are appended, so they sit below the built-in ones.
+			-- Drop items from a previous open so they don't stack on the shared menu.
+			-- New ones append, so they sit below the built-ins.
 			local menu = Editor.Tab.Menu
 			for _, opt in ipairs(menu.TypeOptions or {}) do
 				if IsValid(opt) then opt:Remove() end
@@ -236,14 +219,9 @@ end
 function Editor.Tab.SetActive(sessionName, noJS)
 	if not Editor.SessionsByName[sessionName] then return end
 	local session = Editor.SessionsByName[sessionName]
-	-- Mark old tab as inactive
 	if Editor.ActiveSession and IsValid(Editor.ActiveSession.TabPanel) then Editor.ActiveSession.TabPanel.IsActive = false end
-	-- Update active session
 	Editor.ActiveSession = session
-	-- Swap the visible content panel to this session's (per its tab type). For editor
-	-- sessions this also drives Monaco's SetSession (skipped when noJS).
 	Editor.Tab.SetContentPanel(session, noJS)
-	-- Mark new tab as active and scroll to it
 	if Editor.ActiveSession.TabPanel then
 		Editor.ActiveSession.TabPanel.IsActive = true
 		Editor.Tab.Scroller:ScrollToChild(Editor.ActiveSession.TabPanel)
@@ -259,10 +237,8 @@ function Editor.Tab.SetActive(sessionName, noJS)
 	Editor.Tab.RefreshCOH()
 end
 
--- Refresh the shared COH title for the active tab. A tab type may own its COH via an
--- optional UpdateCOH(session) hook (console / SQL push their repl panel's); the editor
--- type has none, so it falls back to the editor line/warning COH. Called on tab switch
--- so the title always reflects the tab you're looking at.
+-- A tab type may own its COH via an optional UpdateCOH hook; the editor type has none,
+-- so it falls back to the editor line/warning COH.
 function Editor.Tab.RefreshCOH()
 	local session = Editor.ActiveSession
 	if not session then return end

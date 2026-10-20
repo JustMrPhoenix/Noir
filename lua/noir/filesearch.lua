@@ -1,22 +1,17 @@
 local FileSearch = Noir.FileSearch or {}
 Noir.FileSearch = FileSearch
 
--- Reload-safety: tear down any jobs + driver hook left over from a previous load
--- before we redefine the functions below (the hook name is constant, so removal
--- works across reloads; see StopDriver).
+-- Reload-safety: tear down jobs and the driver hook from a previous load before the
+-- functions below are redefined.
 if FileSearch.CancelAll then FileSearch.CancelAll() end
 
-----------------------------------------------------------------------
--- "Find in Files": grep a string across every Lua file, locally and on the
--- remote server. file.Find does NOT recurse, so directories are walked manually
--- with an explicit stack inside a coroutine.
+-- "Find in Files": grep a string across every Lua file, locally and on the remote
+-- server. file.Find does NOT recurse, so directories are walked manually with an
+-- explicit stack inside a coroutine.
 --
--- Each search runs in two phases so we can show a real (determinate) progress
--- bar: (1) DISCOVERY walks the tree and collects every file matching the glob;
--- (2) SCANNING greps each collected file -- progress = fileIndex / total.
--- Multiple searches can run at once; they are all driven off one Think hook on a
--- per-job per-frame time budget so the game stays responsive.
-----------------------------------------------------------------------
+-- Each search runs discovery then scanning, rather than grepping as it walks, so the
+-- file count is known up front and the progress bar can be determinate. Concurrent
+-- searches all share one Think hook on a per-job per-frame budget.
 
 FileSearch.DEFAULTS = {
 	frameBudget = 0.008, -- seconds of work per frame, per job
@@ -32,11 +27,8 @@ FileSearch.ServerJobs = FileSearch.ServerJobs or {} -- server: requestId -> job
 
 local HOOK_ID = "NoirFileSearchDriver"
 
-----------------------------------------------------------------------
--- Result entry. `fileName` is relative to the pathID root (it includes the
--- "lua/" prefix when pathID == "GAME") so Noir.Editor.OpenFile resolves it via
--- Noir.Utils.FixFilePath (which remaps a leading lua/ -> LUA, data/ -> DATA).
-----------------------------------------------------------------------
+-- `fileName` stays relative to the pathID root, including the "lua/" prefix under
+-- GAME, so Editor.OpenFile can resolve it through Utils.FixFilePath.
 function FileSearch.MakeResult(pathID, fileName, line, lineText, realm, previewLen)
 	return {
 		pathID = pathID,
@@ -52,9 +44,6 @@ local function joinPath(dir, sub)
 	return dir .. "/" .. sub
 end
 
-----------------------------------------------------------------------
--- Read one file and push a result for every matching line.
-----------------------------------------------------------------------
 local function grepFile(job, fileName)
 	job.scanned = job.scanned + 1
 	local f = file.Open(fileName, "rb", job.pathID)
@@ -68,7 +57,7 @@ local function grepFile(job, fileName)
 	local content = f:Read(size) or ""
 	f:Close()
 	if content == "" then return end
-	-- Skip binaries: a NUL byte is a reliable enough heuristic.
+	-- A NUL byte is a reliable enough binary heuristic.
 	if string.find(content, "\0", 1, true) then return end
 
 	local needle = job.caseInsensitive and job.queryLower or job.query
@@ -86,15 +75,12 @@ local function grepFile(job, fileName)
 	end
 end
 
-----------------------------------------------------------------------
--- The coroutine body: phase 1 discovery, then phase 2 scanning.
-----------------------------------------------------------------------
 local function searchCoroutine(job)
-	-- Phase 1: discover every matching file (no grepping yet).
+	-- Phase 1: discovery.
 	job.phase = "discovering"
 	while #job.stack > 0 do
 		if job.cancelled then return end
-		local node = table.remove(job.stack) -- DFS (last-in first-out)
+		local node = table.remove(job.stack)
 		job.dirsVisited = job.dirsVisited + 1
 		job.currentDir = node.dir
 		if node.depth <= job.maxDepth then
@@ -112,7 +98,7 @@ local function searchCoroutine(job)
 		coroutine.yield()
 	end
 
-	-- Phase 2: scan the discovered files; total is now known -> real progress.
+	-- Phase 2: scanning, with a known total so progress is real.
 	job.total = #job.fileQueue
 	job.phase = "scanning"
 	for i = 1, job.total do
@@ -124,10 +110,7 @@ local function searchCoroutine(job)
 	end
 end
 
-----------------------------------------------------------------------
--- Progress fraction for the bar: determinate only during scanning.
--- Returns (fraction 0..1, indeterminate bool).
-----------------------------------------------------------------------
+-- Returns (fraction 0..1, indeterminate bool); only scanning is determinate.
 function FileSearch.JobProgress(job)
 	if job.phase == "scanning" and job.total and job.total > 0 then
 		return job.fileIndex / job.total, false
@@ -137,9 +120,6 @@ function FileSearch.JobProgress(job)
 	return 0, true
 end
 
-----------------------------------------------------------------------
--- Driver: resume each job's coroutine until its frame budget is spent.
-----------------------------------------------------------------------
 function FileSearch.DriveJob(job)
 	local start = SysTime()
 	while job.running and coroutine.status(job.co) ~= "dead" do
@@ -185,12 +165,9 @@ local function removeJob(job)
 	if #FileSearch.Jobs == 0 then FileSearch.StopDriver() end
 end
 
-----------------------------------------------------------------------
--- Lifecycle. opts: query, caseInsensitive, rootDir, glob, pathID, realm,
--- frameBudget, maxDepth, maxResults, maxFileSize, maxPreviewLen,
--- onProgress(job), onResult(job, result), onDone(job, completed).
--- Returns the job (use job.id / FileSearch.JobProgress / FileSearch.CancelJob).
-----------------------------------------------------------------------
+-- opts: query, caseInsensitive, rootDir, glob, pathID, realm, frameBudget, maxDepth,
+-- maxResults, maxFileSize, maxPreviewLen, onProgress(job), onResult(job, result),
+-- onDone(job, completed).
 function FileSearch.Start(opts)
 	if not opts.query or opts.query == "" then
 		Noir.Error("FileSearch: empty query\n")
@@ -245,7 +222,7 @@ function FileSearch.Finish(job, completed)
 	if job.onDone then job.onDone(job, completed) end
 end
 
--- Cancel one job. Does NOT fire onDone (the caller initiated it).
+-- Does NOT fire onDone, since the caller initiated this.
 function FileSearch.CancelJob(job)
 	if not job then return end
 	job.cancelled = true
@@ -254,7 +231,6 @@ function FileSearch.CancelJob(job)
 	removeJob(job)
 end
 
--- Cancel everything (reload cleanup).
 function FileSearch.CancelAll()
 	for _, job in ipairs(FileSearch.Jobs) do
 		job.cancelled = true
@@ -267,16 +243,9 @@ function FileSearch.CancelAll()
 	FileSearch.StopDriver()
 end
 
-----------------------------------------------------------------------
--- Networking. A remote search is a Noir channel (no new net string). The client
--- opens a "fileSearch" channel to the server; the server runs the worker with the
--- CLIENT's performance settings and ships results back as JSON on the same channel.
--- Opening the channel is superadmin-gated by Network.CheckAccess.
-----------------------------------------------------------------------
+-- A remote search runs the worker on the server with the CLIENT's performance
+-- settings, shipping results back on the same channel. The open is superadmin-gated.
 Noir.Network.ChannelHandlers["fileSearch"] = {
-	-- Server endpoint: run the worker with the requesting client's performance
-	-- settings and reply on the same channel. Streaming is possible -- SendOnChannel
-	-- can be called repeatedly (e.g. progress + final result).
 	open = function(sender, channelId, data)
 		if not SERVER then return end
 		local req = util.JSONToTable(data.string) or {}
@@ -301,14 +270,13 @@ Noir.Network.ChannelHandlers["fileSearch"] = {
 					matched = doneJob.matched
 				})
 
-				-- Defaults to addressing the opener (the requesting client).
 				Noir.Network.SendOnChannel(channelId, "result", payload)
 			end
 		})
 
 		if job then FileSearch.ServerJobs[channelId] = job end
 	end,
-	-- Client closed the channel (results delivered) or disconnected: abort any job.
+	-- The client either got its results or disconnected; either way, abort the job.
 	close = function(channelId)
 		if not SERVER then return end
 		local job = FileSearch.ServerJobs[channelId]
@@ -319,13 +287,11 @@ Noir.Network.ChannelHandlers["fileSearch"] = {
 	end
 }
 
--- Send a search request to the server. `ctx.OnRemoteResults(decoded)` is called
--- with {results, completed, scanned, matched} when the server replies. Returns
--- the request (channel) id (pass it to FileSearch.SendCancel to abort;
--- Noir.Network.IsRequestPending(id) reports whether it's still in flight).
+-- Calls ctx.OnRemoteResults{results, completed, scanned, matched} when the server
+-- replies. Returns the request id, for FileSearch.SendCancel / IsRequestPending.
 function FileSearch.SendRemote(opts, ctx)
-	-- Grepping the server's files needs Noir there; there's no fallback, so report
-	-- the reason and return nil instead of opening an unsendable channel.
+	-- No fallback runtime can grep the server's files, so report and bail rather than
+	-- open a channel that can't be sent.
 	if not Noir.Network.CanReach("server", "Find in Files (server)") then return end
 	local payload = util.TableToJSON({
 		query = opts.query,
@@ -345,8 +311,7 @@ function FileSearch.SendRemote(opts, ctx)
 	end)
 end
 
--- Stop waiting on a server search and tell the server to abort it. Closing the
--- channel relays to the server, whose close handler cancels the running job.
+-- The close relays to the server, whose close handler cancels the running job.
 function FileSearch.SendCancel(requestId)
 	Noir.Network.CancelRequest(requestId)
 end

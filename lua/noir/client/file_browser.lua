@@ -21,7 +21,6 @@ local function AddMenuOption(menu, label, callback, icon)
 	return option
 end
 
--- Recursively delete a DATA folder and everything inside it.
 local function recursiveDelete(name)
 	local files, folders = file.Find(name .. "/*", "DATA")
 	for _, v in pairs(files) do
@@ -74,7 +73,6 @@ function PANEL:Init()
 	icon_column:SetMinWidth(16)
 	icon_column:SetWidth(16)
 	icon_column:SetMaxWidth(16)
-	-- icon_column.DoClick = function() end
 	addColumn(list, "Name")
 	addColumn(list, "Date Modified")
 	addColumn(list, "Size"):SetWidth(20)
@@ -391,7 +389,4 @@ function Browser.SaveDialog(fileName, onSave, onCancel)
 	return frame
 end
 
--- if Noir.DEBUG then
---     Browser.Open()
--- end
 concommand.Add("noir_showbrowser", function(ply, cmd, args) Browser.Open() end)

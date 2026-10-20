@@ -35,7 +35,6 @@ function Autocomplete.GetAllClassfuncs()
 	local classFucs = {}
 	for k, v in pairs(debug.getregistry()) do
 		if string.Trim(k) == "" then continue end
-		-- Make sure its an actual object and not just some _LOADED stuff
 		if isstring(k) and istable(v) and (v.MetaID or v.MetaName or v.__tostring) then
 			for key, val in pairs(v) do
 				if string.Trim(key) == "" then continue end

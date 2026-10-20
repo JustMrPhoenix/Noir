@@ -1,51 +1,43 @@
 local Editor = Noir.Editor or {}
 Noir.Editor = Editor
--- Preserve readiness across a non-full reload: the Monaco DHTML page isn't rebuilt
--- on a Lua-only reload, so monaco.OnReady won't fire again to re-set this. If the
--- frame is still alive it's still ready; only reset to false when there's no frame
--- (first load, or a full reload that wiped the global -- CreateFrame rebuilds then).
+-- The Monaco DHTML page isn't rebuilt on a Lua-only reload, so monaco.OnReady won't
+-- fire again to re-set this -- a surviving frame is still a ready one.
 Editor.IsReady = (IsValid(Editor.Frame) and Editor.IsReady) or false
 Editor.Sessions = Editor.Sessions or {}
 Editor.SessionsByName = Editor.SessionsByName or {}
-Editor.PendingOnReady = Editor.PendingOnReady or {} -- Actions queued until editor is ready
+Editor.PendingOnReady = Editor.PendingOnReady or {}
 
--- Tab/session kinds. Editor = a Monaco document; Console = a REPL panel; SQL = a
--- database query tab. The string values are what's stored on a session and in
--- sessions.json, so they must stay stable. Console/SQL are "panel" sessions -- they
--- own a bespoke per-session panel rather than a Monaco model (Editor.Session.IsPanel).
+-- The string values are stored on sessions and in sessions.json, so they must stay
+-- stable. Console and SQL are "panel" sessions: they own a bespoke per-session panel
+-- rather than a Monaco model.
 Editor.SessionType = {
 	Editor = "editor",
 	Console = "console",
 	SQL = "sql"
 }
 
--- Tab-type registry. Each tab kind (editor / console / sql, plus any future type)
--- registers a def describing what it *is* -- its icon, its capabilities, and its
--- content-panel lifecycle -- so the rest of the editor never branches on
--- `sessionType ==`. Modelled on Editor.Sidebar.RegisterView. A def looks like:
---   Icon       function(session) -> string      -- left tab icon
---   caps       table   -- booleans (default false); replace every IsPanel/type check:
---                monaco   content is the shared Monaco panel (multiplexed via SetSession);
---                         false => a bespoke per-session panel
---                file     file-backed: Save / Save As / Copy Path / Autorun apply
---                run      participates in Editor.Run.Code
---                rename   double-click / menu rename allowed
---                entType  SWEP/SENT entity-type menu applies
---                modified close button shows the VSCode "unsaved" dot
---   Build      function(session, parent)         -- create the per-session panel (both
---                                                   incremental create and restore);
---                                                   no-op body for the shared Monaco type
---   Activate   function(session)                 -- show content + focus
---   Deactivate function(session)                 -- hide content
---   Destroy    function(session)                 -- teardown on close
---   SetAlpha   function(session, alpha)  optional -- fade the focused panel
---   IsReady    function(session) -> bool optional -- panel-ready gate for the loading overlay
---   ContextMenu function(menu, session) optional  -- contribute extra tab-context-menu items
---   CanRunOn   function(target) -> bool  optional -- restrict which run realms are allowed
---                (only meaningful when caps.run is set). `target` is a realm string
---                ("self"/"server"/"shared"/"clients") or a specific-client Player.
---                Absent => every realm is allowed. e.g. a server-only tab returns
---                `target == "server"`.
+-- Each tab kind registers a def describing what it is -- icon, capabilities, content-
+-- panel lifecycle -- so the rest of the editor never branches on `sessionType ==`.
+-- Modelled on Editor.Sidebar.RegisterView. A def looks like:
+--   Icon        function(session) -> string
+--   caps        booleans, all defaulting to false:
+--                 monaco    content is the shared Monaco panel, multiplexed via
+--                           SetSession; false means a bespoke per-session panel
+--                 file      file-backed: Save / Save As / Copy Path / Autorun apply
+--                 run       participates in Editor.Run.Code
+--                 rename    double-click / menu rename allowed
+--                 entType   SWEP/SENT entity-type menu applies
+--                 modified  close button shows the VSCode "unsaved" dot
+--   Build       function(session, parent)  -- both incremental create and restore
+--   Activate    function(session)
+--   Deactivate  function(session)
+--   Destroy     function(session)
+--   SetAlpha    function(session, alpha)         optional
+--   IsReady     function(session) -> bool        optional, gates the loading overlay
+--   ContextMenu function(menu, session)          optional
+--   CanRunOn    function(target) -> bool         optional, only meaningful with
+--               caps.run. `target` is a realm string or a Player; absent means every
+--               realm is allowed.
 Editor.TabTypes = Editor.TabTypes or {}
 Editor.TabTypes.Registry = Editor.TabTypes.Registry or {}
 function Editor.TabTypes.Register(id, def)
@@ -54,9 +46,7 @@ function Editor.TabTypes.Register(id, def)
 	Editor.TabTypes.Registry[id] = def
 end
 
--- Can a session run its code on `target`? False for types that don't run at all
--- (caps.run unset) or that restrict realms via CanRunOn. Used by the run path and to
--- grey out disallowed realms in the Run menu.
+-- Drives both the run path and the greying-out of disallowed realms in the Run menu.
 function Editor.TabTypes.CanRunOn(session, target)
 	local def = Editor.TabTypes.Get(session)
 	if not def.caps.run then return false end
@@ -64,8 +54,7 @@ function Editor.TabTypes.CanRunOn(session, target)
 	return true
 end
 
--- Resolve a session (or a bare type id) to its def. Unknown types fall back to the
--- editor type, which is the safe legacy default (treat as a Monaco document).
+-- Unknown types fall back to the editor type, i.e. a plain Monaco document.
 function Editor.TabTypes.Get(session)
 	local id = istable(session) and (session.sessionType or Editor.SessionType.Editor) or session
 	return Editor.TabTypes.Registry[id] or Editor.TabTypes.Registry[Editor.SessionType.Editor]
@@ -93,16 +82,14 @@ function Editor.RegisterActions(panel)
 		panel:AddAction("switchToTab" .. i, "Switch to tab " .. i, function() Editor.Tab.SwitchTo(i) end, "Mod.Alt | Key.Digit" .. i)
 	end
 
-	-- Only meaningful on REPL/console panels (guarded by capability so it's a no-op
-	-- on the Monaco editor panel, which shares this action registration).
+	-- Capability-guarded so it's a no-op on the Monaco editor panel, which shares this
+	-- action registration.
 	panel:AddAction("replSwitchJS", "Console: Switch to JavaScript", function(p)
 		if p.SwitchLanguage then p:SwitchLanguage("javascript") end
 	end, "Mod.CtrlCmd | Mod.Alt | Key.KeyJ")
 
-	-- REPL-only: wipe the persisted command history for this console's current
-	-- language (Lua / JavaScript / SQL) and refresh the frontend so Up-arrow no
-	-- longer offers the cleared entries. Gated on LoadHistory so it's a no-op on
-	-- the Monaco editor panel.
+	-- Wipes the persisted history for this console's current language, then refreshes
+	-- the frontend so Up-arrow stops offering the cleared entries.
 	if panel.LoadHistory then
 		panel:AddAction("replClearHistory", "Console: Clear command history", function(p)
 			local removed = Editor.Storage.ClearReplHistory(p.Language)
@@ -111,9 +98,8 @@ function Editor.RegisterActions(panel)
 		end)
 	end
 
-	-- REPL-only: Tab cycles the run target, but only on an empty input line (the
-	-- `replInputEmpty` precondition falls through to Monaco's default Tab otherwise).
-	-- Gated on CycleTarget so plain Tab is never bound on the Monaco editor panel.
+	-- Only on an empty input line -- the `replInputEmpty` precondition otherwise falls
+	-- through to Monaco's default Tab. Gated so plain Tab is never bound in the editor.
 	if panel.CycleTarget then
 		panel:AddAction("cycleReplTarget", "Console: Cycle run target",
 			function(p) p:CycleTarget(1) end, "Key.Tab", "replInputEmpty")
@@ -143,28 +129,21 @@ function Editor.Show()
 	Editor.UI.CreateFrame()
 end
 
--- Persistent, off-by-default. When enabled, the editor frame is built hidden on load
--- (see Editor.Preload) so the Monaco DHTML page is warm before the first open.
 Editor.PreloadConvar = CreateConVar("noir_preload", "0", FCVAR_ARCHIVE, "Silently preload the Noir editor in the background on load to warm the Monaco page", 0, 1)
 
--- Build the editor frame but keep it hidden, purely to preload the DHTML page. No-op
--- if a frame already exists (whether preloaded or shown).
+-- Build the frame hidden, purely to warm the DHTML page before the first open.
 function Editor.Preload()
 	if IsValid(Editor.Frame) then return end
 	Editor.UI.CreateFrame(true)
 end
 
--- Preload immediately when the convar is flipped on at runtime, so users don't have to
--- reload to get a warm editor.
 cvars.AddChangeCallback("noir_preload", function(_, _, new)
 	if tobool(new) then Editor.Preload() end
 end, "noirPreloadToggle")
 
--- Register the Editor's settings in the Dashboard. Called from Noir.Load() after the
--- dashboard module is available (editor.lua itself loads before dashboard.lua).
+-- Called from Noir.Load(), since this module loads before dashboard.lua.
 function Editor.RegisterDashboard()
 	if not Noir.Dashboard then return end
-	-- Unregister first so a reload doesn't stack duplicate OnChange callbacks.
 	if Editor.DashboardRegistered then Noir.Dashboard.Unregister("Editor") end
 	Noir.Dashboard.Register("Editor", {
 		{
@@ -220,11 +199,9 @@ function Editor.RegisterDashboard()
 		description = "Editor and file explorer settings"
 	})
 
-	-- Re-navigate the sidebar immediately when either setting changes.
 	local function refresh() Editor.Sidebar.NavigateToActive(true) end
 	Noir.Dashboard.OnChange("Editor", "sidebarFollowFile", refresh)
 	Noir.Dashboard.OnChange("Editor", "sidebarDefaultPath", refresh)
-	-- Trim stored history right away when the cap is lowered.
 	Noir.Dashboard.OnChange("Editor", "replHistoryLimit", function() Editor.Storage.TrimReplHistory() end)
 	Editor.DashboardRegistered = true
 end
@@ -240,12 +217,6 @@ concommand.Add("noir_clearconfig", function()
 	Noir.Reload()
 end)
 
--- if Noir.DEBUG then
---     if IsValid(Editor.Frame) then
---         Editor.Frame:Remove()
---     end
---     Editor.Show()
--- end
 concommand.Add("noir_showeditor", function(ply, cmd, args) Editor.Show() end)
 function Editor.CloseEditor()
 	if Noir.Editor.Frame and Noir.Editor.Frame:IsVisible() then
@@ -255,16 +226,13 @@ function Editor.CloseEditor()
 	end
 end
 
--- Escape while the editor is open is consumed here: OnPauseMenuShow fires on the
--- press *before* the pause menu opens, so returning false suppresses the menu
--- entirely (no flash). When the editor is closed we return nil, letting Escape
--- open the pause menu normally.
+-- OnPauseMenuShow fires on the key press *before* the menu opens, so returning false
+-- suppresses it entirely with no flash. Returning nil lets it open normally.
 hook.Add("OnPauseMenuShow", "NoirEditorClose", function()
 	if not (Noir.Editor.Frame and Noir.Editor.Frame:IsVisible()) then return end
 
-	-- When the Monaco editor is the active surface, let it clear multi-cursors /
-	-- selections first (VS Code style); it calls back via OnEscapeClose to close
-	-- once there's nothing left to clear. Panel tabs (console / SQL) close directly.
+	-- Monaco gets first refusal so Escape clears multi-cursors and selections the way
+	-- VS Code does; it calls back via OnEscapeClose once there's nothing left to clear.
 	local monaco = Editor.MonacoPanel
 	if IsValid(monaco) and monaco.Ready and not Editor.Session.IsPanel(Editor.ActiveSession) then
 		monaco:HandleEscape()

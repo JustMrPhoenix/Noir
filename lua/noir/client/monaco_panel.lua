@@ -1,7 +1,7 @@
 ﻿local PANEL = {}
 PANEL.SHOULD_VALIDATE = true
 PANEL.VALIDATE_COOLDOWN = 0.5
--- Totally hacky way to rebind command palette to Ctrl+Shift+P like in vs-code
+-- Hacky rebind of the command palette to Ctrl+Shift+P, like VS Code.
 PANEL.CUSTOM_JS = [[console.debug("Commiting keybind HACKS")
 let keybind = editor._standaloneKeybindingService._getResolver()._lookupMap.get("editor.action.quickCommand")[0].resolvedKeybinding._chords[0];
 keybind.ctrlKey = true;
@@ -59,9 +59,8 @@ function PANEL:Init()
 		self:SetupHTML()
 	end
 
-	-- Bottom-right language selector. Positioned in OnSizeChanged (like the REPL's
-	-- target combobox) so it sits over the status bar's right edge without fighting
-	-- the docked layout.
+	-- Positioned in OnSizeChanged so it sits over the status bar's right edge without
+	-- fighting the docked layout.
 	self.LanguageCombo = Noir.Utils.CreateLanguageCombo(self, LANGUAGE_CHOICES, function(langId)
 		if self.SuppressLangSelect then return end
 		self:SetLanguage(langId)
@@ -82,10 +81,9 @@ function PANEL:RequestFocus()
 	if self.Ready then self:RunJS("if (window.editor) editor.focus();") end
 end
 
--- Escape handling: mirror VS Code. If Monaco has anything Escape would normally
--- clear (multiple cursors, or a non-empty selection), collapse it and stay open.
--- Otherwise (bare single cursor) ask Lua to close the editor via OnEscapeClose.
--- The decision runs JS-side so there's no async race on a cached selection count.
+-- Mirrors VS Code: if Monaco has anything Escape would clear, collapse it and stay
+-- open, otherwise ask Lua to close the editor. The decision runs JS-side so there's no
+-- async race on a cached selection count.
 function PANEL:HandleEscape()
 	if not self.Ready then
 		if self.OnEscapeClose then self:OnEscapeClose() end
@@ -114,9 +112,8 @@ function PANEL:OnSizeChanged(w, h)
 	self.LanguageCombo:SetPos(w - LANGUAGE_COMBO_WIDTH - 14, h - 20)
 end
 
--- Change the active editor session's language via the bottom-right selector.
--- glua enables luacheck validation; other languages skip it (see ValidateCode).
--- The choice is persisted on the session so it survives reloads.
+-- glua enables luacheck validation; other languages skip it. Persisted on the session
+-- so it survives reloads.
 function PANEL:SetLanguage(langId)
 	local session = Noir.Editor.ActiveSession
 	if not session or Noir.Editor.Session.IsPanel(session) then return end
@@ -132,7 +129,6 @@ function PANEL:SetLanguage(langId)
 	self:ValidateCode()
 end
 
--- Reflect a session's language in the selector without triggering OnSelect.
 function PANEL:UpdateLanguageCombo(langId)
 	if not IsValid(self.LanguageCombo) then return end
 	self.SuppressLangSelect = true
@@ -147,7 +143,6 @@ end
 
 function PANEL:RunJS(code, ...)
 	local js = Format(code, ...)
-	-- Noir.Debug("RunJS", js)
 	self.HTMLPanel:RunJavascript(js)
 end
 
@@ -218,7 +213,6 @@ function PANEL:ValidateCode()
 			}
 
 			table.insert(luaReportEvents, reportEvent)
-			-- icon16/cancel.png or icon16/error.png
 			local icon = vgui.Create("DImage", self.ErrorList)
 			icon:SetImage(isError and "icon16/cancel.png" or "icon16/error.png")
 			local line = self.ErrorList:AddLine(icon, message, code, event.line)
@@ -271,9 +265,8 @@ end
 function PANEL:JS_OnReady()
 	self:RunJS(Noir.Autocomplete.GetJSWithState("Client"))
 	self:RunJS(self.CUSTOM_JS)
-	-- Monaco only turns a `@path/to/file.lua` reference into a clickable link once
-	-- it has asked us (via OnFileExistsRequest) whether the file exists; answers
-	-- are cached JS-side. See ProvideFileExists / ClearFileExistsCache.
+	-- Monaco only makes a `@path/to/file.lua` reference clickable once it has asked
+	-- whether the file exists; answers are cached JS-side.
 	self:RunJS("gmodinterface.EnableLinkValidation()")
 	self:SetStatus("Ready", Color(0, 150, 0))
 	self.Ready = true
@@ -292,7 +285,6 @@ function PANEL:JS_OnCode(code)
 end
 
 function PANEL:Think()
-	-- Wait for user to stop editing and then validate
 	if self.SHOULD_VALIDATE and self.LastEdit + self.VALIDATE_COOLDOWN < CurTime() and self.LastValidated < self.LastEdit then
 		self:ValidateCode()
 	end
@@ -369,11 +361,10 @@ function PANEL:GetSessions()
 	self:RunJS([[gmodinterface.GetSessions()]])
 end
 
--- Request the freshest session data from Monaco (GetSessions calls SaveSession first,
--- so the active session's `code` is the live editor value) and invoke `callback(sessions)`
--- once it arrives. Used by the run path to avoid running stale code: OnCode (the edit
--- notification) is async over the DHTML bridge, so a run triggered right after a paste
--- would otherwise read the pre-paste value. If Monaco isn't ready yet, calls back with nil.
+-- GetSessions calls SaveSession first, so the active session's `code` is the live
+-- editor value. The run path needs this because OnCode is async over the DHTML bridge,
+-- so a run right after a paste would otherwise read the pre-paste value. Calls back
+-- with nil if Monaco isn't ready.
 function PANEL:WithFreshSessions(callback)
 	if not self.Ready then callback(nil) return end
 	self.SessionsCallbacks = self.SessionsCallbacks or {}
@@ -383,7 +374,6 @@ end
 
 function PANEL:JS_OnSessions(sessions)
 	if self.OnSessions then self:OnSessions(sessions) end
-	-- Fire (and clear) any one-shot fresh-sessions callbacks queued by WithFreshSessions.
 	if self.SessionsCallbacks and #self.SessionsCallbacks > 0 then
 		local callbacks = self.SessionsCallbacks
 		self.SessionsCallbacks = {}
@@ -408,8 +398,6 @@ function PANEL:JS_OnLanguages(_, languages)
 	self.avaliableLaungages = languages
 end
 
--- Monaco asks whether a file reference points at a real file; answer async so it
--- can decide whether to make the reference clickable.
 function PANEL:JS_OnFileExistsRequest(path, requestId)
 	self:ProvideFileExists(requestId, Noir.Utils.FileReadable("GAME", path))
 end
@@ -418,15 +406,14 @@ function PANEL:ProvideFileExists(requestId, exists)
 	self:RunJS("gmodinterface.ProvideFileExists(%d, %s)", requestId, exists and "true" or "false")
 end
 
--- Drop the JS-side existence cache after files are created/deleted so stale
--- "missing" answers don't keep valid references un-clickable.
+-- Called after files are created or deleted, so a stale "missing" answer doesn't keep
+-- a valid reference un-clickable.
 function PANEL:ClearFileExistsCache()
 	if not self.Ready then return end
 	self:RunJS("gmodinterface.ClearFileExistsCache()")
 end
 
 function PANEL:JS_OnThemesLoaded()
-	-- Do nothing
 end
 
 function PANEL:SetAlpha(alpha)

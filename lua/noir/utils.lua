@@ -8,19 +8,14 @@ function Utils.IsSafeKey(key)
 	return tonumber(key:sub(1, 1)) == nil
 end
 
--- Base URL for the Monaco frontend: the loopback dev server in debug mode, the
--- prod CDN otherwise. Read at call time (panel SetupHTML) so toggling noir_debug
--- takes effect on the next (re)load rather than being frozen at module load.
--- `page` is appended to the base (e.g. "repl.html"; "" for the editor root).
+-- The loopback dev server in debug mode, the prod CDN otherwise. Read at call time so
+-- toggling noir_debug takes effect on the next load rather than at module load.
 function Utils.MonacoURL(page)
-	-- GMod blocks localhost URLs, so the loopback host points at 127.0.0.1.
 	local base = Noir.DEBUG and "http://loopback.bestboy.moe:8080/" or "https://metastruct.github.io/gmod-monaco/"
 	return base .. (page or "")
 end
 
--- Create a standard Noir-skinned titled popup window (draggable, sizable, no
--- minimize/maximize). Centered at the given size. Deleted on close. Shared by the
--- entity-search and database-browser windows.
+-- A Noir-skinned titled popup: draggable, sizable, centered, deleted on close.
 function Utils.CreateNoirWindow(title, w, h)
 	local frame = vgui.Create("DFrame")
 	frame:SetSkin("Noir")
@@ -36,10 +31,8 @@ function Utils.CreateNoirWindow(title, w, h)
 	return frame
 end
 
--- Create a Noir-skinned borderless popup (title label hidden, close button
--- re-laid-out top-right) that persists across closes. `minW`/`minH` default to 300.
--- Shared by the file browser and the Find-in-Files window; the caller sets the
--- initial size/position. See Editor.UI.CreateFrame for the editor's own variant.
+-- A borderless variant that persists across closes, with the caller setting the
+-- initial size and position. See Editor.UI.CreateFrame for the editor's own version.
 function Utils.CreateNoirBorderlessFrame(minW, minH)
 	local frame = vgui.Create("DFrame")
 	frame:SetSkin("Noir")
@@ -60,8 +53,7 @@ function Utils.CreateNoirBorderlessFrame(minW, minH)
 	return frame
 end
 
--- Build the Noir-skinned bottom-right language selector shared by the editor and
--- the REPL. `choices` is a list of {label, langId}; onSelect(langId) fires on change.
+-- `choices` is a list of {label, langId}; onSelect(langId) fires on change.
 function Utils.CreateLanguageCombo(parent, choices, onSelect)
 	local combo = parent:Add("DComboBox")
 	combo:SetSkin("Noir")
@@ -76,33 +68,28 @@ function Utils.CreateLanguageCombo(parent, choices, onSelect)
 	return combo
 end
 
--- Prepend a centered title line to a Coherent-overlay status block. Padding is half
--- the widest line on each side of the title (matches the editor's/REPL's original
--- layout). Returns the title line + newline + original text.
+-- Prepend a centered title line to a Coherent-overlay status block.
 function Utils.CenterCOHTitle(text, title)
 	local maxLineLen = 0
 	for _, line in pairs(string.Split(text, "\n")) do
 		maxLineLen = math.max(maxLineLen, string.len(line))
 	end
 
-	-- Center the title WITHIN the content width, rather than padding half the
-	-- content width on each side (which made the title line content+title wide).
+	-- Centered within the content width -- padding half of it on each side would make
+	-- the title line content+title wide.
 	local indent = string.rep(" ", math.max(0, math.floor((maxLineLen - string.len(title)) / 2)))
 	return indent .. title .. "\n" .. text
 end
 
--- Forward one run-channel message into a console-style panel (anything with
--- :OnMessage and :AppendText), guarding the display call so a formatting error in a
--- single message can't tear down the run handler. Shared by the REPL and the editor
--- console / Run output paths.
+-- Forward one run-channel message into a console-style panel, guarding the display
+-- call so a formatting error in one message can't tear down the run handler.
 function Utils.ForwardPanelMessage(panel, target, label, sender, channelId, message, data)
 	local ok, err = pcall(panel.OnMessage, panel, target, label, sender, channelId, message, data)
 	if not ok then panel:AppendText(Format("--[[%s: Could not display output]] %s", label, err)) end
 end
 
--- Wire the shared console.log/warn/debug/error bridge onto a Monaco DHTML panel:
--- log/warn mirror to Noir.Debug and route to onLog(...), debug goes to Noir.Debug,
--- and error prints through Noir.Error. Both the editor and the REPL host it identically.
+-- The console.log/warn/debug/error bridge for a Monaco DHTML panel, hosted identically
+-- by the editor and the REPL.
 function Utils.WireHTMLConsole(htmlPanel, onLog)
 	htmlPanel:AddFunction("console", "log", function(...)
 		Noir.Debug("console.log", ...)
@@ -122,9 +109,7 @@ end
 
 local columnHeaderColor = Color(40, 40, 40)
 local columnHeaderHoverColor = Color(70, 70, 70)
--- Add a Noir-styled column to a DListView, with an optional fixed width. Shared by
--- the file browser, the filesearch UI, and the editor error list so list columns
--- look the same everywhere.
+-- A Noir-styled DListView column, optionally fixed-width.
 function Utils.AddListColumn(listView, name, width)
 	local column = listView:AddColumn(name)
 	column.Header.BackgroundColor = columnHeaderColor
@@ -133,8 +118,7 @@ function Utils.AddListColumn(listView, name, width)
 	return column
 end
 
--- Build a Noir-skinned DComboBox that stashes its selected value on `.NoirValue`.
--- `choices` is a list of {label = ..., value = ...}; `current` is the pre-selected value.
+-- Stashes its selected value on `.NoirValue`. `choices` is a list of {label, value}.
 function Utils.MakeCombo(parent, choices, current)
 	local combo = parent:Add("DComboBox")
 	combo:SetSkin("Noir")
@@ -158,8 +142,8 @@ function Utils.AddMenuOption(menu, label, callback, icon, hotkey)
 		local font = option:GetFont() or "DermaDefault"
 		surface.SetFont(font)
 		local hotkeyWidth = surface.GetTextSize(hotkey)
-		-- Reserve room for the right-aligned shortcut so DMenu's width calc
-		-- (which sizes every option to the widest) makes the menu wide enough.
+		-- Reserve room for the right-aligned shortcut: DMenu sizes every option to the
+		-- widest, so without this the menu comes out too narrow.
 		local baseSizeToContents = option.SizeToContents
 		function option:SizeToContents()
 			baseSizeToContents(self)
@@ -196,16 +180,14 @@ function Utils.FixFilePath(filePath, fileName)
 	return filePath, fileName
 end
 
--- Percent-decode a URL component (turns %2F -> /, + -> space).
 function Utils.URLDecode(str)
 	str = str:gsub("+", " ")
 	str = str:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end)
 	return str
 end
 
--- Parse a URL of the form scheme://action?key=value&key=value into
--- { scheme = "gmod-file", action = "open", query = { path = ..., start = ... } }.
--- Query values are percent-decoded. Returns nil if there is no scheme.
+-- scheme://action?key=value -> { scheme, action, query = {...} }, query values
+-- percent-decoded. Returns nil if there is no scheme.
 function Utils.ParseURL(url)
 	local scheme, rest = url:match("^([%w%-%+%.]+)://(.*)$")
 	if not scheme then return nil end
@@ -218,17 +200,14 @@ function Utils.ParseURL(url)
 	return {scheme = scheme, action = action, query = query}
 end
 
--- Whether a file exists, resolving the path exactly like OpenFile does
--- (FixFilePath remaps a leading lua/ -> LUA, data/ -> DATA).
+-- Resolves the path exactly like OpenFile does.
 function Utils.FileExists(filePath, fileName)
 	local path, name = Utils.FixFilePath(filePath, fileName)
 	return file.Exists(name, path)
 end
 
--- Whether a file can actually be opened & read. file.Exists returns true for
--- AddCSLuaFile'd paths that exist in the manifest but can't be read on the
--- client, so we probe with a real file.Open (cheap; no data is read). Used for
--- the JS link-existence requests so links only appear for files we can open.
+-- file.Exists returns true for AddCSLuaFile'd paths that are in the manifest but
+-- unreadable on the client, so probe with a real file.Open. No data is read.
 function Utils.FileReadable(filePath, fileName)
 	local path, name = Utils.FixFilePath(filePath, fileName)
 	local f = file.Open(name, "rb", path)
@@ -237,17 +216,14 @@ function Utils.FileReadable(filePath, fileName)
 	return true
 end
 
--- Pull the line number and message out of a Lua error raised by a run named
--- `identifier` (the chunk name -- see Noir.RunName). The name can sit mid-string:
--- the GCompute fallback prefixes the chunk name with who ran it, and luadev's server
--- does the same. Stop at the first newline so a traceback (GCompute appends one)
--- doesn't end up in a status line or an editor marker.
+-- The chunk name can sit mid-string, since both fallbacks prefix it with who ran the
+-- code. Stops at the first newline so an appended traceback doesn't end up in a status
+-- line or an editor marker.
 function Utils.ParseLuaError(message, identifier)
 	if not isstring(message) then return Noir.Format.FormatShort(message), 0 end
 	local line, msg = string.match(message, string.PatternSafe(identifier) .. ":(%d*):([^\r\n]+)")
-	-- No match: the error was raised somewhere other than this run's own chunk (a
-	-- callee's file, or a runtime that named the chunk its own way). Show its first
-	-- line rather than nothing, with no line to point at.
+	-- Raised outside this run's own chunk -- a callee's file, or a runtime that named
+	-- the chunk its own way. Show the first line, with no line number to point at.
 	if not msg then return string.match(message, "^[^\r\n]*") or message, 0 end
 	return msg, line
 end
@@ -1186,21 +1162,18 @@ Utils.UTF8_lc_uc = {
 	["𐑏"] = "𐐧",
 }
 
--- Matches a single UTF8 codepoint: an ASCII byte, or a lead byte plus its
--- continuation bytes. Lets us walk a string one character at a time in one gsub.
+-- One UTF8 codepoint: an ASCII byte, or a lead byte plus its continuation bytes.
 local UTF8_CHAR = "[%z\1-\127\194-\244][\128-\191]*"
 
--- Reverse of UTF8_lc_uc (uppercase -> lowercase), built once. UTF8_lc_uc itself is
--- the lowercase -> uppercase direction used by UTF8Upper.
+-- Reverse of UTF8_lc_uc, built once.
 Utils.UTF8_uc_lc = {}
 for l, u in pairs(Utils.UTF8_lc_uc) do
 	Utils.UTF8_uc_lc[u] = l
 end
 
--- Case-fold in a single pass: gsub matches each character and the lookup table
--- rewrites the cased ones (characters absent from the table are left untouched,
--- which is gsub's behaviour for a table replacement that returns nil). This is
--- O(#str); the old implementation ran one gsub per table entry (~900 per call).
+-- One pass: gsub matches each character and the lookup table rewrites the cased ones,
+-- leaving absent characters untouched. O(#str), where a gsub per table entry would be
+-- ~900 passes per call.
 function Utils.UTF8Lower(str)
 	return (str:gsub(UTF8_CHAR, Utils.UTF8_uc_lc))
 end

@@ -16,13 +16,12 @@ function Noir.Warn(...)
 	Noir.Msg(Color(220, 150, 0), "[WARN] ", whiteColor, ...)
 end
 
--- Error-and-throw: prints the [ERROR] line then raises via error(), so it never
--- returns to its caller (no `return` needed after a call to it). Use Noir.Error
--- (or Noir.Warn) for a non-halting message.
+-- Prints the [ERROR] line then raises, so it never returns to its caller. Use
+-- Noir.Error or Noir.Warn for a non-halting message.
 function Noir.ErrorT(...)
 	Noir.Msg(Color(200, 0, 0), "[ERROR] ", whiteColor, ...)
-	-- error() takes (message, level) — concat the varargs into one message so a
-	-- second argument doesn't get treated as the level.
+	-- error() takes (message, level), so concat first or a second argument would be
+	-- read as the level.
 	local parts = {}
 	for i = 1, select("#", ...) do
 		parts[i] = tostring(select(i, ...))

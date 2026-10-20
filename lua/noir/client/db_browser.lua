@@ -1,12 +1,8 @@
 local DBBrowser = Noir.DBBrowser or {}
 Noir.DBBrowser = DBBrowser
 
---------------------------------------------------------------------------------
--- Database schema browser: a tree of tables -> columns for a chosen realm
--- (Local / Server / a specific player). Hosted two ways, like the Entity Search:
--- as the "database" sidebar view and, via its right-click "Open in Window", as a
--- standalone DFrame. Double-clicking a table opens an SQL tab and runs a SELECT.
---------------------------------------------------------------------------------
+-- A tree of tables -> columns for a chosen realm, hosted like the Entity Search: as
+-- the "database" sidebar view, and via right-click as a standalone DFrame.
 local PANEL = {}
 
 function PANEL:Init()
@@ -24,16 +20,12 @@ function PANEL:Init()
 
 	self.RealmCombo = combo
 	self:PopulateRealms()
-	-- The tree is owned by Populate() (built on each Refresh); Init only kicks off
-	-- the first fetch. (Creating a tree here too would leave an orphan behind the
-	-- one Populate makes -- that was the "double text".)
+	-- The tree belongs to Populate(); creating one here too leaves an orphan behind it.
 	self:Refresh()
 end
 
--- Fill the realm selector: Local, Server, then one entry per human player. Player
--- entries store the Player as the choice data (the query target). Set the shown
--- value directly (not via AddChoice's select flag) so this doesn't fire OnSelect
--- and re-enter Refresh while building.
+-- The shown value is set directly rather than via AddChoice's select flag, so this
+-- doesn't fire OnSelect and re-enter Refresh mid-build.
 function PANEL:PopulateRealms()
 	local combo = self.RealmCombo
 	combo:Clear()
@@ -62,8 +54,8 @@ function PANEL:Refresh()
 		self.PendingSchema = nil
 	end
 
-	-- A remote realm needs Noir on the server (a DB query has no fallback runtime),
-	-- so name the reason in the tree instead of rendering an empty schema.
+	-- A DB query has no fallback runtime, so name the reason in the tree rather than
+	-- render an empty schema.
 	if self:GetRealm() ~= "self" and not Noir.Network.IsAvailable() then
 		self:Populate(nil, "(" .. Noir.Network.NoRemoteError .. ")")
 		return
@@ -75,8 +67,7 @@ function PANEL:Refresh()
 	end)
 end
 
--- Rebuild the tree from a schema { tables = { {name, columns}, ... } }. DTree has
--- no reliable clear, so recreate the whole tree each refresh.
+-- DTree has no reliable clear, so the whole tree is recreated each refresh.
 function PANEL:Populate(schema, emptyNote)
 	if IsValid(self.Tree) then self.Tree:Remove() end
 	local tree = vgui.Create("DTree", self)
@@ -93,8 +84,8 @@ function PANEL:Populate(schema, emptyNote)
 
 	for _, tbl in ipairs(tables) do
 		local node = tree:AddNode(tbl.name, "icon16/database_table.png")
-		-- Stashed for the tree-level double-click handler below (node-level
-		-- DoDoubleClick doesn't fire on DTree -- the root dispatches it).
+		-- For the tree-level handler below: DTree dispatches double-clicks at the root,
+		-- so a node-level DoDoubleClick never fires.
 		node.TableName = tbl.name
 		for _, col in ipairs(tbl.columns or {}) do
 			local pk = (tonumber(col.pk) or 0) > 0
@@ -108,22 +99,16 @@ function PANEL:Populate(schema, emptyNote)
 		Noir.Editor.Database.OpenQueryTab(self:GetRealm(), Format("SELECT * FROM %s LIMIT 50", node.TableName), true)
 	end
 
-	-- Right-click a table node -> context menu. Like DoDoubleClick, DTree dispatches
-	-- the right-click at the root (node-level handlers don't fire); `node` is the
-	-- clicked DTree_Node.
+	-- Dispatched at the root like DoDoubleClick, with `node` being the clicked node.
 	tree.DoRightClick = function(_, node)
 		if not node or not node.TableName then return end
 		self:OpenNodeMenu(node)
 	end
 end
 
--- Row-limit choices for the "Select from <table>" submenu. `false` means no LIMIT
--- clause (every row).
+-- `false` means no LIMIT clause at all.
 local SELECT_LIMITS = {10, 25, 50, 100, 500, 1000, false}
 
--- Build and open the right-click menu for a table node. Currently one entry: a
--- "Select from <table>" submenu whose choices each open an SQL tab on this realm
--- and run `SELECT * FROM <table> [LIMIT n]`.
 function PANEL:OpenNodeMenu(node)
 	local tableName = node.TableName
 	local menu = DermaMenu()
@@ -150,9 +135,6 @@ end
 
 vgui.Register("NoirDBTree", PANEL, "DPanel")
 
---------------------------------------------------------------------------------
--- Standalone window (the sidebar view's pop-out).
---------------------------------------------------------------------------------
 function DBBrowser.Open()
 	if IsValid(DBBrowser.Frame) then DBBrowser.Frame:Remove() end
 	local frame = Noir.Utils.CreateNoirWindow("Database Browser", 360, 520)
@@ -167,9 +149,6 @@ function DBBrowser.Open()
 	return frame
 end
 
---------------------------------------------------------------------------------
--- Sidebar view, registered like the Explorer / Entity Search.
---------------------------------------------------------------------------------
 if Noir.Editor and Noir.Editor.Sidebar then
 	Noir.Editor.Sidebar.RegisterView("database", {
 		title = "Database",

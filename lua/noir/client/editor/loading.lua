@@ -1,19 +1,16 @@
 local Editor = Noir.Editor or {}
 Noir.Editor = Editor
 
--- Full-frame loading screen shown over the editor until every DHTML panel behind
--- it (the Monaco editor plus any open console REPLs) has finished loading. Drawing
--- the spinner here -- instead of in each panel's own PaintOver -- means one unified
--- loading screen rather than separate spinners that pop in and finish at different
--- times as each chromium page loads.
+-- Shown over the editor until every DHTML panel behind it has loaded. Drawing the
+-- spinner here rather than in each panel's own PaintOver gives one unified loading
+-- screen, not several spinners popping in and finishing at different times.
 local PANEL = {}
 
 function PANEL:Init()
 	self.LoadingTime = 0
 end
 
--- ReadyCheck is a plain function returning true once everything behind the overlay
--- is loaded. The frame sets it; the overlay removes itself the moment it's true.
+-- Set by the frame; the overlay removes itself the moment it returns true.
 function PANEL:SetReadyCheck(fn)
 	self.ReadyCheck = fn
 end
@@ -21,8 +18,8 @@ end
 function PANEL:Think()
 	local parent = self:GetParent()
 	if not IsValid(parent) then return end
-	-- Cover the whole frame below the title bar (so the close/maximise buttons stay
-	-- clickable) and stay above the DHTML panels, which paint on their own layer.
+	-- Below the title bar so the close/maximise buttons stay clickable, and above the
+	-- DHTML panels, which paint on their own layer.
 	local titleH = 24
 	self:SetPos(0, titleH)
 	self:SetSize(parent:GetWide(), parent:GetTall() - titleH)
@@ -46,7 +43,6 @@ function PANEL:Paint(w, h)
 		local a1 = (i / segments) * math.pi * 2
 		local a2 = ((i + 1) / segments) * math.pi * 2
 		local aDeg = (i / segments) * 360
-		-- Distance behind the rotating head, wrapping around.
 		local d = (head - aDeg + 360) % 360
 		local alpha
 		if d < arcSpan then

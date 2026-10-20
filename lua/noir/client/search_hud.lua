@@ -3,35 +3,27 @@ Noir.SearchHUD = SearchHUD
 
 local fmt = string.format
 
-----------------------------------------------------------------------
--- A small top-right stack of indicator pills, one per active search:
---   * a --find table walk, once it has been running longer than THRESHOLD seconds
---     (quick finds finish before it would ever show), or
---   * any file search ("Find in Files"), local or remote, for its whole duration.
+-- A top-right stack of indicator pills, one per active search: a --find table walk
+-- once it outlives THRESHOLD, and any file search for its whole duration. Each pill
+-- names the execution it's waiting on and lingers briefly with a green "Done" dot.
 --
--- Each pill shows the execution name (e.g. "repl0") so it is clear what is being
--- waited on, and lingers for DONE_LINGER seconds after completion with a green dot
--- and "Done" before disappearing.
---
--- Table-search finds are tracked here (SearchHUD.TrackFind, called from Noir.SendCode)
--- because the walk may run on the server -- there is no local job to poll. File
--- searches are synced from the FileSearch UI's list, which tracks running state.
-----------------------------------------------------------------------
+-- Finds are tracked via SearchHUD.TrackFind because the walk may run on the server,
+-- leaving no local job to poll. File searches sync from the FileSearch UI's list.
 
 local THRESHOLD = 2 -- seconds a find must run before it appears
 local DONE_LINGER = 5 -- seconds a finished search stays on screen
 
+-- Both keyed to an item = {label, startTime, done, doneAt, elapsed}.
 SearchHUD.Finds = SearchHUD.Finds or {} -- channelId -> item
 SearchHUD.FileItems = SearchHUD.FileItems or {} -- fileSearch object -> item
--- item = {label, startTime, done, doneAt, elapsed}
 
 local function shortName(identifier)
 	if not identifier then return "run" end
 	return (identifier:gsub("^Noir%.", ""))
 end
 
--- Track a --find search initiated on `channelId`. Marked done (kept for the linger
--- window) when its result arrives or the run channel closes.
+-- Marked done, and kept for the linger window, when its result arrives or the run
+-- channel closes.
 function SearchHUD.TrackFind(channelId, identifier)
 	if not channelId then return end
 	local item = {label = shortName(identifier), startTime = SysTime(), done = false}
@@ -47,8 +39,8 @@ function SearchHUD.TrackFind(channelId, identifier)
 	Noir.Network.OnChannelClose(channelId, finish)
 end
 
--- Walk the find + file-search state, advancing lifecycles and dropping expired
--- entries, and return the list of pills to draw: {label, running, elapsed}.
+-- Advances lifecycles, drops expired entries, and returns the pills to draw as
+-- {label, running, elapsed}.
 local function collect()
 	local now = SysTime()
 	local lines = {}
@@ -69,7 +61,7 @@ local function collect()
 		end
 	end
 
-	-- Sync file-search items from the FileSearch UI's list (spot running -> done edges).
+	-- Sync from the FileSearch UI's list, spotting running -> done edges.
 	local ui = Noir.FileSearch and Noir.FileSearch.UI
 	local present = {}
 	if ui and ui.Searches then
@@ -118,9 +110,8 @@ local function paint()
 	surface.SetFont(FONT)
 	local y = 16
 	for _, ln in ipairs(lines) do
-		-- e.g. "[Noir] repl0: Find (5s)" while running, "[Noir] repl0: Find Done (5.2s)" after.
-		-- The pulsing dot is the live animation, so the text only changes once a second
-		-- (no per-frame width jitter).
+		-- The pulsing dot carries the live animation, so the text only changes once a
+		-- second and the pill width doesn't jitter per frame.
 		local detail = ln.running and fmt("%s (%.1fs)", ln.kind, ln.elapsed)
 			or fmt("%s Done (%.1fs)", ln.kind, ln.elapsed or 0)
 		local text = fmt("[Noir] %s: %s", ln.label, detail)

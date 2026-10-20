@@ -2,12 +2,12 @@ local Editor = Noir.Editor or {}
 Noir.Editor = Editor
 Editor.UI = Editor.UI or {}
 
--- Builds the editor's menu bar (File / Run / View buttons + the tab context menu)
--- onto the given frame. Extracted from Editor.UI.CreateFrame; all the DermaMenu
--- locals stay scoped here and shared handles are stored on Editor.UI / Editor.Tab.
--- The menu-bar DermaMenus are top-level panels parented to the world panel (not the
--- frame) with SetDeleteSelf(false), so frame:Remove() doesn't take them with it.
--- Track them and remove them explicitly on rebuild / reload teardown.
+-- Builds the editor's menu bar onto the given frame, keeping the DermaMenu locals
+-- scoped here and storing shared handles on Editor.UI / Editor.Tab.
+--
+-- These DermaMenus are top-level panels parented to the world panel with
+-- SetDeleteSelf(false), so frame:Remove() doesn't take them along -- they're tracked
+-- and removed explicitly on rebuild and reload teardown.
 function Editor.UI.RemoveMenus()
 	for _, menu in ipairs(Editor.UI.Menus or {}) do
 		if IsValid(menu) then menu:Remove() end
@@ -17,7 +17,6 @@ function Editor.UI.RemoveMenus()
 end
 
 function Editor.UI.BuildMenuBar(frame)
-	-- Drop any menus from a previous frame build before creating new ones.
 	Editor.UI.RemoveMenus()
 	local menuX = 5
 	local fileMenuButton = frame:Add("DButton")
@@ -30,7 +29,6 @@ function Editor.UI.BuildMenuBar(frame)
 	local fileMenu = DermaMenu()
 	Editor.UI.Menus[#Editor.UI.Menus + 1] = fileMenu
 	fileMenu:SetSkin("Noir")
-	-- fileMenu:SetDark(true)
 	fileMenu:SetDeleteSelf(false)
 	fileMenu:SetDrawColumn(true)
 	fileMenu:Hide()
@@ -39,7 +37,6 @@ function Editor.UI.BuildMenuBar(frame)
 	fileMenu:AddSpacer():SetTall(10)
 	Noir.Utils.AddMenuOption(fileMenu, "Open", function() Noir.FileBrowser.Open(true) end, "icon16/folder.png", "Ctrl+O")
 	local recentSubmenu, recentMenu = fileMenu:AddSubMenu("Open Recent")
-	-- recentMenu:SetIcon("icon16/table_multiple.png")
 	recentMenu:SetTextColor(Color(200, 200, 200))
 	recentSubmenu:SetDeleteSelf(false)
 	Editor.UI.RecentSubmenu = recentSubmenu
@@ -93,7 +90,7 @@ function Editor.UI.BuildMenuBar(frame)
 	runMenu:Hide()
 	Noir.Utils.AddMenuOption(runMenu, "Run last target", function() Editor.Run.Code(Editor.Run.LastTarget or "self") end, "icon16/lightning.png", "Ctrl+E")
 	runMenu:AddSpacer():SetTall(5)
-	-- Kept in Editor.UI.RunOptions so DoClick can grey out realms a tab type disallows.
+	-- Kept on Editor.UI so DoClick can grey out realms a tab type disallows.
 	Editor.UI.RunOptions = {}
 	Editor.UI.RunOptions.self = Noir.Utils.AddMenuOption(runMenu, "Run on self", function() Editor.Run.Code("self") end, "icon16/user.png")
 	Editor.UI.RunOptions.server = Noir.Utils.AddMenuOption(runMenu, "Run on server", function() Editor.Run.Code("server") end, "icon16/server.png")
@@ -119,7 +116,6 @@ function Editor.UI.BuildMenuBar(frame)
 		end
 
 		CloseDermaMenus()
-		-- Grey out realms the active tab type can't run on (e.g. a server-only tab).
 		local active = Editor.ActiveSession
 		local function allow(target) return active ~= nil and Editor.TabTypes.CanRunOn(active, target) end
 		Editor.UI.RunOptions.self:SetDisabled(not allow("self"))
@@ -145,7 +141,6 @@ function Editor.UI.BuildMenuBar(frame)
 
 		Editor.UI.RunOnClientParent:SetDisabled(not anyClientAllowed)
 
-		-- Populate autorun submenu
 		for i = 1, autorunSubmenu:ChildCount() do
 			autorunSubmenu:GetChild(i):Remove()
 		end
@@ -173,7 +168,6 @@ function Editor.UI.BuildMenuBar(frame)
 		runMenu:Open(x, y + runMenuButton:GetTall(), false, runMenuButton)
 	end
 
-	-- View menu
 	local viewMenuButton = frame:Add("DButton")
 	viewMenuButton:SetTall(24)
 	viewMenuButton:SetPos(menuX, 0)
@@ -228,7 +222,6 @@ function Editor.UI.BuildMenuBar(frame)
 
 	Noir.Utils.AddMenuOption(tabMenu, "Close Others", function()
 		for name, v in pairs(Editor.SessionsByName) do
-			-- Skip panel tabs (console / SQL) and the current session
 			if v ~= tabMenu.session and not Editor.Session.IsPanel(v) then Editor.Session.CloseTab(name, tabMenu.session.name, true) end
 		end
 
@@ -238,7 +231,6 @@ function Editor.UI.BuildMenuBar(frame)
 	Noir.Utils.AddMenuOption(tabMenu, "Close to the right", function()
 		local idx = table.KeyFromValue(Editor.Sessions, tabMenu.session)
 		for i = #Editor.Sessions, idx + 1, -1 do
-			-- Skip panel tabs (console / SQL)
 			if not Editor.Session.IsPanel(Editor.Sessions[i]) then Editor.Session.CloseTab(Editor.Sessions[i].name, tabMenu.session.name, true) end
 		end
 
@@ -247,7 +239,6 @@ function Editor.UI.BuildMenuBar(frame)
 
 	Noir.Utils.AddMenuOption(tabMenu, "Close Saved", function()
 		for _, v in pairs(Editor.Sessions) do
-			-- Skip panel tabs (console / SQL)
 			if not v.Modified and not Editor.Session.IsPanel(v) then Editor.Session.Close(v.name, tabMenu.session.name, true) end
 		end
 
@@ -257,7 +248,6 @@ function Editor.UI.BuildMenuBar(frame)
 	Noir.Utils.AddMenuOption(tabMenu, "Close All", function()
 		local sessions = table.Copy(Editor.Sessions)
 		for _, v in pairs(sessions) do
-			-- Skip panel tabs (console / SQL)
 			if not Editor.Session.IsPanel(v) then Editor.Session.CloseTab(v.name, nil, true) end
 		end
 
@@ -291,8 +281,8 @@ function Editor.UI.BuildMenuBar(frame)
 	end, "icon16/tag_blue.png")
 
 	tabMenu:AddSpacer():SetTall(10)
-	-- Per-tab entity type (SWEP/SENT). Drives the tab icon and the run flag; a
-	-- --swep/--sent first-line comment or the file path override this manual choice.
+	-- Drives the tab icon and the run flag. A --swep/--sent first-line comment or the
+	-- file path overrides this manual choice.
 	local entTypeSub, entTypeParent = tabMenu:AddSubMenu("Entity Type")
 	entTypeSub:SetSkin("Noir")
 	entTypeSub:SetDeleteSelf(false)

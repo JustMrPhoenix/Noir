@@ -1,7 +1,6 @@
 local Highlight = Noir.EntityHighlight
 local EntitySelector = Noir.EntitySelector or {}
 Noir.EntitySelector = EntitySelector
--- Constants
 local HOOK_ID = "NoirEntitySelector"
 local COLORS = {
 	buttonPrimary = Color(17, 73, 113),
@@ -13,14 +12,10 @@ local COLORS = {
 	crosshair = Color(255, 255, 255, 200),
 }
 
--- State
 EntitySelector.Frame = nil
 EntitySelector.PickMode = false
 EntitySelector.PickOptions = nil
 EntitySelector.HiddenPanels = nil
---------------------------------------------------------------------------------
--- UI Helpers
---------------------------------------------------------------------------------
 local function createFilterRow(parent, label, placeholder)
 	local row = vgui.Create("DPanel", parent)
 	row:Dock(TOP)
@@ -61,13 +56,10 @@ end
 
 local makeCombo = Noir.Utils.MakeCombo
 
---------------------------------------------------------------------------------
--- Pick Mode (select entity from 3D view)
---------------------------------------------------------------------------------
+-- Pick mode: select an entity from the 3D view.
 local function drawPickModeHUD()
 	if not EntitySelector.PickMode then return end
-	-- Self-heal: if the owning panel was removed while picking, tear pick mode down
-	-- (restoring hidden panels and removing the hooks) instead of running forever.
+	-- Self-heal when the owning panel was removed mid-pick, rather than running forever.
 	if EntitySelector.PickOwner and not IsValid(EntitySelector.PickOwner) then
 		EntitySelector.StopPickMode()
 		return
@@ -75,20 +67,17 @@ local function drawPickModeHUD()
 
 	local w, h = ScrW(), ScrH()
 	local cx, cy = w / 2, h / 2
-	-- Header overlay
 	surface.SetDrawColor(COLORS.overlay)
 	surface.DrawRect(0, 0, w, 60)
 	draw.SimpleText(
 		"Click on an entity to select it | Press ESC to cancel", "DermaDefault",
 		cx, 30, color_white, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER
 	)
-	-- Crosshair
 	surface.SetDrawColor(COLORS.crosshair)
 	surface.DrawRect(cx - 1, cy - 12, 2, 10)
 	surface.DrawRect(cx - 1, cy + 2, 2, 10)
 	surface.DrawRect(cx - 12, cy - 1, 10, 2)
 	surface.DrawRect(cx + 2, cy - 1, 10, 2)
-	-- Entity info
 	local tr = LocalPlayer():GetEyeTrace()
 	if IsValid(tr.Entity) and not tr.Entity:IsWorld() then
 		local ent = tr.Entity
@@ -126,12 +115,10 @@ function EntitySelector.StartPickMode(options)
 	if EntitySelector.PickMode then EntitySelector.StopPickMode() end
 	EntitySelector.PickMode = true
 	EntitySelector.PickOptions = options
-	-- Optional owning panel. If it goes invalid while picking (e.g. the caller's
-	-- frame is removed by another path), the per-frame HUD hook self-heals by
-	-- stopping pick mode, so the hooks and hidden-panel refs don't linger.
+	-- Optional. If it goes invalid mid-pick the HUD hook stops pick mode, so the hooks
+	-- and hidden-panel refs don't linger.
 	EntitySelector.PickOwner = options.owner
 	EntitySelector.HiddenPanels = {}
-	-- Hide all top-level panels
 	for _, panel in ipairs(vgui.GetWorldPanel():GetChildren()) do
 		if IsValid(panel) and panel:IsVisible() and panel:GetClassName() ~= "CGModBase" then
 			table.insert(EntitySelector.HiddenPanels, panel)
@@ -168,20 +155,16 @@ function EntitySelector.IsPickMode()
 	return EntitySelector.PickMode == true
 end
 
---------------------------------------------------------------------------------
--- Search content panel. Reused in three hosts: embedded in the editor sidebar
--- (browse mode), popped out into a standalone window (browse mode), and as a modal
--- entity picker (picker mode -- when a caller passes options.onSelect, the
--- Select/Cancel buttons appear and choosing a row fires onSelect + closes the host).
--- The layout docks top-down so it reflows to a narrow sidebar or a wide window.
---------------------------------------------------------------------------------
+-- The search panel, reused in three hosts: the editor sidebar, a standalone window,
+-- and a modal entity picker. Passing options.onSelect switches it into picker mode,
+-- adding Select/Cancel. The layout docks top-down so it reflows between a narrow
+-- sidebar and a wide window.
 local PANEL = {}
 
 function PANEL:Init()
 	self:SetPaintBackground(false)
 	self.Options = {}
 
-	-- Filters
 	local filters = vgui.Create("DPanel", self)
 	filters:Dock(TOP)
 	filters:SetTall(99)
@@ -190,7 +173,6 @@ function PANEL:Init()
 	self.ModelEntry = createFilterRow(filters, "Model:", "e.g. *barrel*, models/props/*")
 	self.LuaEntry = createFilterRow(filters, "Lua:", "expr -> entity, e.g. E(\"bob\") or props()")
 
-	-- Realm + radius
 	local optRow = vgui.Create("DPanel", self)
 	optRow:Dock(TOP)
 	optRow:SetTall(24)
@@ -211,8 +193,8 @@ function PANEL:Init()
 	self.RadiusSlider:SetText("Radius")
 	self.RadiusSlider.Label:SetTextColor(COLORS.text)
 
-	-- Action buttons. Manually laid out (not docked) so they distribute evenly across
-	-- whatever width the host gives us -- fits a narrow sidebar and a wide window alike.
+	-- Manually laid out rather than docked so they distribute evenly across whatever
+	-- width the host gives us.
 	local btnRow = vgui.Create("DPanel", self)
 	btnRow:Dock(TOP)
 	btnRow:SetTall(26)
@@ -233,7 +215,6 @@ function PANEL:Init()
 		end
 	end
 
-	-- Bottom row: status label (always) + Select/Cancel (picker mode only).
 	local bottom = vgui.Create("DPanel", self)
 	bottom:Dock(BOTTOM)
 	bottom:SetTall(28)
@@ -253,7 +234,6 @@ function PANEL:Init()
 	self.StatusLabel:SetTextColor(COLORS.text)
 	self.StatusLabel:SetText("")
 
-	-- Results
 	self.ListView = vgui.Create("DListView", self)
 	self.ListView:SetSkin("Noir")
 	self.ListView:Dock(FILL)
@@ -265,7 +245,6 @@ function PANEL:Init()
 	self.ListView:AddColumn("Model")
 	self.ListView:AddColumn("Dist"):SetFixedWidth(52)
 
-	-- Wiring
 	searchBtn.DoClick = function()
 		self:RunQuery("filter", {classFilter = self.ClassEntry:GetText():Trim(), modelFilter = self.ModelEntry:GetText():Trim()})
 	end
@@ -287,8 +266,7 @@ function PANEL:Init()
 	self.CancelBtn.DoClick = function() if IsValid(self.HostFrame) then self.HostFrame:Remove() end end
 end
 
--- Apply host options and run the initial (nearby) query. options: filter, onSelect,
--- onCancel. Passing onSelect switches the panel into modal-picker mode.
+-- options: filter, onSelect, onCancel. Passing onSelect switches into picker mode.
 function PANEL:SetSearchOptions(options)
 	self.Options = options or {}
 	local picker = self.Options.onSelect ~= nil
@@ -297,7 +275,6 @@ function PANEL:SetSearchOptions(options)
 	self:RunQuery("nearby", {radius = self.RadiusSlider:GetValue()})
 end
 
--- Re-run the last query (sidebar Refresh action).
 function PANEL:Refresh()
 	local last = self.LastQuery
 	if last then
@@ -307,16 +284,15 @@ function PANEL:Refresh()
 	end
 end
 
--- Add descriptor rows for one realm. Entity handles are resolved from the shared
--- EntIndex (networked entities exist on both realms); distance is computed against
--- the local player so both realms' columns are comparable. Rows for entities not
--- present locally still show, but carry a NULL handle.
+-- Handles are resolved from the shared EntIndex, and distance is computed against the
+-- local player so both realms' columns are comparable. A row for an entity not present
+-- locally still shows, carrying a NULL handle.
 function PANEL:AddResults(descriptors, realm)
 	local plyPos = LocalPlayer():GetPos()
 	local filter = self.Options.filter
 	for _, d in ipairs(descriptors) do
 		local ent = Entity(d.index)
-		-- The filter runs on a live handle; skip rows we can't verify against it.
+		-- The filter needs a live handle, so unverifiable rows are dropped.
 		if not filter or (IsValid(ent) and filter(ent)) then
 			local pos = IsValid(ent) and ent:GetPos() or Vector(d.x or 0, d.y or 0, d.z or 0)
 			local line = self.ListView:AddLine(
@@ -333,8 +309,6 @@ function PANEL:AddResults(descriptors, realm)
 	self.ListView:SortByColumn(5)
 end
 
--- Run a query (mode "filter" / "nearby" / "lua") across the selected realm(s).
--- Clear the in-world highlight and drop the list selection (de-select).
 function PANEL:ClearHighlight()
 	Highlight.Clear()
 	if IsValid(self.ListView) then self.ListView:ClearSelection() end
@@ -342,11 +316,11 @@ end
 
 function PANEL:RunQuery(mode, params)
 	self.LastQuery = {mode = mode, params = params}
-	-- A fresh search de-selects: the previously highlighted row is about to vanish.
+	-- De-select first: the previously highlighted row is about to vanish.
 	Highlight.Clear()
 	self.ListView:Clear()
-	-- Drop any in-flight server request so its late reply can't append to a list
-	-- we've just cleared (e.g. after switching to Local-only or re-searching).
+	-- Drop any in-flight request so a late reply can't append to the list we just
+	-- cleared.
 	if self.PendingRemote then
 		Noir.EntitySearch.SendCancel(self.PendingRemote)
 		self.PendingRemote = nil
@@ -376,8 +350,7 @@ function PANEL:RunQuery(mode, params)
 
 	if not wantServer then return end
 
-	-- Server search: fire a request, merge results in when the reply lands. The
-	-- server silently drops unauthorized requests, so time out the spinner.
+	-- The server silently drops unauthorized requests, so the spinner needs a timeout.
 	self.StatusLabel:SetText("Searching server...")
 	local reqId
 	reqId = Noir.EntitySearch.SendRemote({
@@ -402,9 +375,8 @@ function PANEL:RunQuery(mode, params)
 		end
 	})
 
-	-- SendRemote returns nil when the request couldn't be sent at all (server
-	-- doesn't run Noir -- it already logged why). Say so in the status label rather
-	-- than leaving "Searching server..." up for a reply that will never come.
+	-- nil means the request couldn't be sent at all, and SendRemote already logged why.
+	-- Say so rather than leave "Searching server..." up for a reply that can't come.
 	if not reqId then
 		self.StatusLabel:SetText("Server: " .. Noir.Network.NoRemoteError)
 		return
@@ -422,8 +394,8 @@ function PANEL:RunQuery(mode, params)
 end
 
 function PANEL:StartPick()
-	-- StartPickMode hides every top-level panel (incl. the editor frame) for the pick
-	-- and restores them on stop, so we don't manage host visibility ourselves.
+	-- StartPickMode hides and restores every top-level panel itself, so host visibility
+	-- isn't ours to manage.
 	EntitySelector.StartPickMode({
 		owner = self,
 		filter = self.Options.filter,
@@ -431,11 +403,9 @@ function PANEL:StartPick()
 	})
 end
 
--- Act on a chosen entity. In picker mode this fires onSelect and closes the host
--- (which needs a live client handle). In browse mode it highlights the entity (when
--- present locally) and echoes it into the Main Console's REPL output. `row` carries
--- the descriptor/realm so a server-only entity (no client handle) can still be
--- evaluated on the server.
+-- Picker mode fires onSelect and closes the host, which needs a live client handle.
+-- Browse mode highlights the entity and echoes it into the Main Console. `row` carries
+-- the descriptor and realm, so a server-only entity can still be evaluated remotely.
 function PANEL:SelectEntity(ent, row)
 	local opts = self.Options
 	if opts.onSelect then
@@ -456,8 +426,7 @@ function PANEL:SelectEntity(ent, row)
 	self:SendToConsole(ent, row)
 end
 
--- Echo the selected entity into the Main Console by evaluating Entity(index) on its
--- realm (server rows run on the server, everything else on the client).
+-- Evaluated on the entity's own realm, so a server row runs on the server.
 function PANEL:SendToConsole(ent, row)
 	local index = (row and row.Descriptor and row.Descriptor.index) or (IsValid(ent) and ent:EntIndex())
 	if not index then return end
@@ -478,10 +447,8 @@ end
 
 vgui.Register("NoirEntitySearch", PANEL, "DPanel")
 
---------------------------------------------------------------------------------
--- Standalone window. Hosts the search panel in a DFrame -- used as the modal entity
--- picker (dashboard: pass options.onSelect/filter) and as the sidebar's pop-out.
---------------------------------------------------------------------------------
+-- Hosts the search panel in a DFrame: the modal entity picker, and the sidebar's
+-- pop-out.
 function EntitySelector.Open(options)
 	options = options or {}
 	if IsValid(EntitySelector.Frame) then EntitySelector.Frame:Remove() end
@@ -509,18 +476,15 @@ function EntitySelector.Close()
 	if IsValid(EntitySelector.Frame) then EntitySelector.Frame:Remove() end
 end
 
---------------------------------------------------------------------------------
--- Sidebar view. Registered like the Explorer; `popout` makes the activity-bar
--- right-click menu offer "Open in Window".
---------------------------------------------------------------------------------
+-- `popout` is what makes the activity-bar right-click menu offer "Open in Window".
 if Noir.Editor and Noir.Editor.Sidebar then
 	Noir.Editor.Sidebar.RegisterView("entitysearch", {
 		title = "Entities",
 		icon = "icon16/brick.png",
 		tooltip = "Entity Search",
 		popout = function() EntitySelector.Open() end,
-		-- De-select (drop the in-world highlight) when the view is hidden -- switched
-		-- away from or the sidebar collapsed. Window close is handled by PANEL:OnRemove.
+		-- Drop the in-world highlight when the view is hidden. Window close is handled
+		-- by PANEL:OnRemove.
 		onHide = function(panel) if IsValid(panel) then panel:ClearHighlight() end end,
 		actions = {
 			{

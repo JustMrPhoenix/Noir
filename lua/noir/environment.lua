@@ -1,15 +1,12 @@
 ﻿local Environment = Noir.Environment or {}
 Noir.Environment = Environment
--- The easylua-derived entity search (the "all"/"us"/... magic tables, FindEntity
--- and the copy/create helpers) lives in search.lua under Noir.Search. This file
--- keeps the run context, messaging and per-run variable plumbing.
+-- The run context, messaging and per-run variable plumbing. The easylua-derived
+-- entity search lives in search.lua.
 
 function Environment.MakeVars()
-	-- Builds the per-run variable table on the SENDER. This table is networked
-	-- to the target, so it may only contain plain/networkable values (numbers,
-	-- vectors, entities) -- the magic search tables are functions/metatables and
-	-- cannot survive being networked, so they are created target-side in
-	-- Environment.UpdateUpvals via Noir.Search.PopulateVars instead.
+	-- Runs on the SENDER and is networked to the target, so it may only hold plain
+	-- networkable values. The magic search tables are closures and metatables, which
+	-- can't survive that -- UpdateUpvals rebuilds them target-side.
 	local ply = LocalPlayer()
 	if SERVER or not IsValid(ply) then return {} end
 	local vars = {}
@@ -33,10 +30,8 @@ function Environment.MakeVars()
 	return vars
 end
 
--- Send a run message (output / result) back to the runner on the run's channel.
--- `target` is the runner (the channel's opener); a self run delivers locally. Thin
--- wrapper over the channel API so existing callers stay unchanged. Routing and the
--- local-delivery shortcut are handled inside Network.SendOnChannel.
+-- Send a run message back to the runner on the run's channel. Routing and the
+-- local-delivery shortcut for self runs are handled inside Network.SendOnChannel.
 function Environment.SendMessage(target, channelId, message, messageData)
 	Noir.Debug("Env.SendMessage", target, channelId, message, messageData)
 	local messageBody = Noir.Format.FormatMessage(message, messageData, messageData.opts)
@@ -45,40 +40,36 @@ function Environment.SendMessage(target, channelId, message, messageData)
 	Noir.Network.SendOnChannel(channelId, message, messageBody, dst)
 end
 
--- Decode a "run" message envelope (the JSON `{done, formattedReturns}` produced by
--- Format.FormatMessage) into its parts. Single decode point for every run-output
--- consumer (repl, editor run, Noir.Run). Returns (done, returns, ok); ok is false
--- when the payload wasn't valid JSON.
+-- The single decode point for every run-output consumer. Returns (done, returns, ok),
+-- where ok is false when the payload wasn't valid JSON.
 function Environment.DecodeRunResult(data)
 	local tbl = util.JSONToTable(data)
 	if not tbl then return nil, nil, false end
 	return tbl[1], tbl[2], true
 end
 
--- Register a handler for messages on a run channel. Wrapper over Network.OnChannel;
--- preserves the (sender, id, message, body) callback shape (body = the message
--- string) that run.lua / repl.lua expect.
+-- Wrapper over Network.OnChannel preserving the (sender, id, message, body) callback
+-- shape that run.lua and repl.lua expect.
 function Environment.RegisterHandler(callback, channelId, message)
 	Noir.Network.OnChannel(channelId, message, function(sender, _, msg, data)
 		callback(sender, channelId, msg, data.string)
 	end)
 end
 
--- Tear down a run channel. Call from session / panel teardown -- NEVER on a run's
--- `done`, since hooks/timers set up by the run may still be replying.
+-- Call from session/panel teardown, never on a run's `done` -- hooks and timers set
+-- up by the run may still be replying.
 function Environment.CloseRun(channelId, target)
 	if not channelId then return end
 	Noir.Network.CloseChannel(channelId, target)
 end
 
--- Format a run channel's target for display (a player nick, or the group name).
 local function runTargetName(target)
 	if isentity(target) and IsValid(target) and target:IsPlayer() then return target:Nick() end
 	return tostring(target)
 end
 
--- Run channels this node opened -- the script-output streams we're subscribed to.
--- Each entry: {id, label, target}. Excludes non-run channels (e.g. fileSearch).
+-- The script-output streams we're subscribed to, as {id, label, target}. Excludes
+-- non-run channels such as fileSearch.
 function Environment.GetRunChannels()
 	local me = SERVER and Entity(0) or LocalPlayer()
 	local out = {}
@@ -91,9 +82,7 @@ function Environment.GetRunChannels()
 	return out
 end
 
--- Unsubscribe from (close) one run channel we opened: stop receiving its output and
--- tell the server to stop relaying it. Scoped to this channelId, so other runs still
--- streaming to the console are untouched. Returns true if a run channel was closed.
+-- Scoped to one channelId, so other runs still streaming to the console are untouched.
 function Environment.UnsubscribeRun(channelId)
 	local ch = Noir.Network.Channels[channelId]
 	if not ch or ch.type ~= "runCode" then return false end
@@ -102,7 +91,6 @@ function Environment.UnsubscribeRun(channelId)
 	return true
 end
 
--- Unsubscribe from every run channel we opened (script output only). Returns count.
 function Environment.UnsubscribeAllRuns()
 	local n = 0
 	for _, run in ipairs(Environment.GetRunChannels()) do
@@ -121,9 +109,8 @@ local function traceback()
 	while true do
 		local info = debug.getinfo(level, "Sln")
 		if not info then break end
-		-- Match a stable path suffix, not a literal install path: the addon folder
-		-- is "noir" in prod but "noir-dev" on the dev symlink, so a full-path compare
-		-- would silently never trim.
+		-- A suffix match, not a literal path: the addon folder is "noir" in prod but
+		-- "noir-dev" on the dev symlink, so a full-path compare would never trim.
 		if info.short_src and string.EndsWith(info.short_src, "/lua/noir/execution.lua") then
 			table.remove(lvls)
 			break
@@ -137,9 +124,8 @@ local function traceback()
 end
 
 Environment.Contexts = {}
--- Only the newest context per runner is ever read (to recover the previous run's
--- return value for `last`), so we keep a single slot per runner rather than an
--- ever-growing history array.
+-- Only the newest context per runner is ever read, to recover `last` -- hence one
+-- slot rather than an ever-growing history.
 Environment.LastContext = Environment.LastContext or {}
 
 -- Update upvalues on receiving end
@@ -163,8 +149,7 @@ function Environment.UpdateUpvals(context)
 		end
 	end
 
-	-- Magic search tables + copy/create/E helpers. Built here, target-side,
-	-- because they hold closures/metatables that can't be networked from MakeVars.
+	-- Built target-side: these hold closures and metatables MakeVars can't network.
 	Noir.Search.PopulateVars(vars, context.Runner)
 	vars.__ENV = vars
 	vars.__CONTEXT = context
@@ -173,17 +158,14 @@ end
 -- Update upvalues on server for stuff that is not avalible clientside
 function Environment.UpdateVarsSV(data)
 	local vars = data.vars
-	-- Precompute the constrained-entity list server-side (authoritative) and ship
-	-- it along so the magic `these` table is accurate even on a client target.
+	-- Computed here because it's server-only, so `these` stays accurate on a client
+	-- target too.
 	if IsValid(vars.this) then vars.__constrained = constraint.GetAllConstrainedEntities(vars.this) end
 end
 
--- Build a sandbox environment table (for debug.setfenv) whose __index resolves a
--- name in the same order the run context does: rawget -> upvalues -> _G ->
--- Noir.Search.FindEntity (so a bare `bob` finds player bob, `props` stays a magic
--- table). Writes go to _G unless `isolate`, which keeps them on the table itself.
--- Shared by CreateContext and Noir.EntitySearch.RunSnippet so both resolve names
--- identically.
+-- Sandbox env for debug.setfenv. __index resolves rawget -> upvalues -> _G ->
+-- Noir.Search.FindEntity, so a bare `bob` finds player bob. Writes go to _G unless
+-- `isolate`, which keeps them on the table itself.
 local ENV_NILS = {CLIENT = true, SERVER = true}
 function Environment.MakeEnvTable(upvalues, isolate)
 	upvalues = upvalues or {}
@@ -198,7 +180,6 @@ function Environment.MakeEnvTable(upvalues, isolate)
 			if not ENV_NILS[key] then
 				var = Noir.Search.FindEntity(key, upvalues)
 				if isentity(var) and var:IsValid() then return var end
-				-- magic search tables / lists aren't entities; return as-is
 				if var ~= nil and not isentity(var) then return var end
 			end
 
@@ -225,17 +206,16 @@ function Environment.CreateContext(runner, channelId, vars)
 	ContextTable.EnvTable = Environment.MakeEnvTable(ContextTable.Upvalues, ContextTable.IsolateGlobal)
 	Environment.Contexts[runner] = Environment.Contexts[runner] or {}
 	Environment.Contexts[runner][channelId] = ContextTable
-	-- UpdateUpvals reads LastContext[runner] to bind `last`, so populate this
-	-- context's upvalues (against the previous run) *before* overwriting the slot.
+	-- UpdateUpvals reads LastContext[runner] to bind `last`, so it has to run before
+	-- the slot is overwritten below.
 	Environment.UpdateUpvals(ContextTable)
 	Environment.LastContext[runner] = ContextTable
 	if vars.__NO_CAPTURE then return ContextTable end
 	for _, v in pairs(Environment.MessageFuncs) do
 		local original = _G[v]
 		ContextTable.Upvalues[v] = function(...)
-			-- Relay the call to the runner's console. pcall so a formatting error can never
-			-- abort the user's script or, worse, swallow the output entirely by skipping the
-			-- real function below -- the capture is best-effort, the original call is not.
+			-- pcall'd because the capture is best-effort: a formatting error must not abort
+			-- the user's script, nor skip the real call below and swallow the output.
 			if Noir.Network.Channels[channelId] then
 				local ok, err = pcall(Environment.SendMessage, runner, channelId, v, {
 					trace = traceback(),
@@ -279,10 +259,8 @@ concommand.Add("noir_clearenvs_all", function(ply)
 end, nil, "Clears all Noir environments")
 
 if SERVER then
-	-- Free a leaving player's run contexts. The network layer's PlayerDisconnected
-	-- sweep drops their channels (firing runCode `close`, which clears individual
-	-- Contexts[opener][channelId]) but never touches the per-runner outer table or
-	-- the `last` slot, both keyed by the now-invalid player entity.
+	-- The network layer's own sweep clears Contexts[opener][channelId], but never the
+	-- per-runner outer table or the `last` slot -- both keyed by the now-invalid entity.
 	hook.Add("PlayerDisconnected", "Noir.Environment.Cleanup", function(ply)
 		if not IsValid(ply) then return end
 		Environment.Contexts[ply] = nil
@@ -291,8 +269,7 @@ if SERVER then
 end
 
 -- Unsubscribe from a run's script-output channel so it stops spamming the console.
--- `all` closes every run channel we opened. Each close is scoped to its own
--- channelId, so other runs still streaming to the console are unaffected.
+-- `all` closes every run channel we opened.
 concommand.Add("noir_unsubscribe", function(ply, cmd, args)
 	if SERVER and IsValid(ply) and not ply:IsSuperAdmin() then return end
 	local id = args[1]
@@ -322,8 +299,7 @@ concommand.Add("noir_unsubscribe", function(ply, cmd, args)
 		Noir.Msg("No such run channel: ", Color(150, 0, 0), tostring(id), Color(255, 255, 255), "\n")
 	end
 end, function(cmd, argStr)
-	-- Auto-suggest active run channel ids (+ "all"). The label/target after the id are
-	-- display only -- the handler reads args[1] and ignores the rest.
+	-- The label/target after the id are display only; the handler reads args[1].
 	local partial = string.Trim(argStr or ""):lower()
 	local out = {}
 	if partial == "" or string.find("all", partial, 1, true) then out[#out + 1] = cmd .. " all" end

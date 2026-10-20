@@ -1,44 +1,34 @@
--- Entity / weapon creation helpers, reimplemented from the easylua library (the
--- create/StartWeapon/EndWeapon/StartEntity/EndEntity surface). These are "create"
--- helpers, not "search" -- they live on the top-level Noir table so user code can
--- author a SWEP/SENT live. Credit to the easylua authors:
+-- Entity / weapon creation helpers, reimplemented from easylua. Credit to its authors:
 --   CapsAdmin's original:
 --     https://github.com/CapsAdmin/fast_addons/blob/master/lua/notagain/essential/libraries/easylua.lua
 --   Metastruct/luadev's newer version:
 --     https://github.com/Metastruct/luadev/blob/master/lua/autorun/easylua.lua
 --
 -- StartWeapon/EndWeapon (and the Entity pair) build a SWEP/ENT table the run body
--- fills in, then register it with the engine. The in-progress table is stored on the
--- run context's upvalues (`vars.SWEP`/`vars.ENT`), NOT the real `_G` -- the sandbox
--- env resolves the bare `SWEP`/`ENT` name against those upvalues (see
--- Environment.MakeEnvTable), so the body sees it without us touching the global table.
--- This keeps authoring contained and per-run isolated. (The body mutates the table's
--- fields, the easylua pattern; a wholesale `SWEP = {}` reassignment wouldn't land back
--- on the upvalue and isn't supported.) Registration must run on whichever realm
--- executes the code, so a SWEP/SENT is authored with a "shared" run (Noir runs the
--- source on both client and server, each registering its copy).
+-- fills in, then register it with the engine. That in-progress table lives on the run
+-- context's upvalues rather than the real `_G`, and the sandbox env resolves the bare
+-- `SWEP`/`ENT` name against them -- so authoring stays per-run isolated. The body is
+-- expected to mutate the table's fields, as in easylua; a wholesale `SWEP = {}` would
+-- never land back on the upvalue. Registration happens on whichever realm executes the
+-- code, so authoring wants a "shared" run.
 
--- Trace vars (me/there/...) are the per run-context upvalue table -- also where the
--- in-progress SWEP/ENT lives. When a caller doesn't have one (e.g. a standalone
--- Noir.StartWeapon("weapon_x") outside a run), fall back to a fresh set on the client /
--- an empty table on the server -- spawn/give is simply skipped without `me`.
+-- The run context's upvalue table, which is also where the in-progress SWEP/ENT lives.
+-- A standalone call outside a run has none, so fall back to a fresh set; without `me`,
+-- spawn/give is simply skipped.
 local function resolveVars(vars)
 	if istable(vars) then return vars end
 	if CLIENT and Noir.Environment then return Noir.Environment.MakeVars() end
 	return {}
 end
 
--- Re-Initialize live instances of `class` so re-running updated code refreshes them.
 local function reinitInstances(class)
 	for _, ent in ipairs(ents.FindByClass(class)) do
 		if IsValid(ent) and isfunction(ent.Initialize) then ent:Initialize() end
 	end
 end
 
-----------------------------------------------------------------------
--- create: spawn an entity (or a prop from a model path) at where the runner is
--- looking, wired into undo/cleanup. Server-only -- entities are authoritative there.
-----------------------------------------------------------------------
+-- Spawn an entity, or a prop from a model path, where the runner is looking, wired
+-- into undo/cleanup. Server-only -- entities are authoritative there.
 function Noir.CreateEntity(class, vars, callback)
 	vars = resolveVars(vars)
 	if CLIENT then
@@ -57,14 +47,13 @@ function Noir.CreateEntity(class, vars, callback)
 
 	if not IsValid(ent) then return NULL end
 
-	-- Let the caller configure the entity (model, keyvalues, ...) before spawn.
 	if isfunction(callback) then callback(ent) end
 
 	ent:Spawn()
 	ent:Activate()
 
-	-- Drop it in just above where the runner is aiming and settle it onto the
-	-- ground (mirrors easylua's BoundingRadius lift + DropToFloor).
+	-- Lifted by its bounding radius then dropped, so it settles on the ground rather
+	-- than spawning intersecting it.
 	local pos = vars.there or (IsValid(vars.me) and vars.me:GetPos()) or vector_origin
 	ent:SetPos(pos + Vector(0, 0, ent:BoundingRadius() * 2))
 	ent:DropToFloor()
@@ -101,7 +90,7 @@ function Noir.StartWeapon(class, vars)
 end
 
 -- opts.reinit (default true) re-Initializes live instances; opts.spawn gives the
--- weapon to vars.me (server only). Always clears vars.SWEP, including on error.
+-- weapon to vars.me, server only. Always clears vars.SWEP, including on error.
 function Noir.EndWeapon(vars, opts)
 	vars = resolveVars(vars)
 	opts = opts or {}
@@ -148,8 +137,8 @@ function Noir.StartEntity(class, vars)
 	return vars.ENT
 end
 
--- opts.reinit (default true) / opts.spawn (server only, spawns at vars.there via
--- Noir.CreateEntity). Always clears vars.ENT, including on error.
+-- opts.reinit (default true); opts.spawn places one at vars.there, server only.
+-- Always clears vars.ENT, including on error.
 function Noir.EndEntity(vars, opts)
 	vars = resolveVars(vars)
 	opts = opts or {}
@@ -180,8 +169,8 @@ function Noir.EndEntity(vars, opts)
 	return class
 end
 
--- Clear any half-built SWEP/ENT off the run context (used by the auto-wrap after a
--- failed run so a broken authoring run doesn't leave a stray build behind).
+-- Used by the auto-wrap after a failed run, so a broken authoring run leaves no stray
+-- build behind.
 function Noir.ClearEntityBuild(vars)
 	vars = resolveVars(vars)
 	vars.SWEP = nil

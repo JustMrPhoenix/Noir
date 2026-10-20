@@ -34,14 +34,12 @@ local function ensureHook()
 	if not hooks or not hooks[Highlight.HookId] then hook.Add("PostDrawOpaqueRenderables", Highlight.HookId, renderHighlight) end
 end
 
--- Add an entity to the highlight list
 function Highlight.Add(ent)
 	if not IsValid(ent) then return end
 	Highlight.Entities[ent] = true
 	ensureHook()
 end
 
--- Set a single entity (clears others)
 function Highlight.Set(ent)
 	Highlight.Entities = {}
 	if IsValid(ent) then
@@ -52,13 +50,11 @@ function Highlight.Set(ent)
 	end
 end
 
--- Remove a specific entity from highlights
 function Highlight.Remove(ent)
 	Highlight.Entities[ent] = nil
 	if not next(Highlight.Entities) then Highlight.Clear() end
 end
 
--- Toggle an entity's highlight state
 function Highlight.Toggle(ent)
 	if not IsValid(ent) then return end
 	if Highlight.Entities[ent] then
@@ -68,12 +64,10 @@ function Highlight.Toggle(ent)
 	end
 end
 
--- Check if an entity is highlighted
 function Highlight.IsHighlighted(ent)
 	return Highlight.Entities[ent] == true
 end
 
--- Clear all highlights
 function Highlight.Clear()
 	Highlight.Entities = {}
 	hook.Remove("PostDrawOpaqueRenderables", Highlight.HookId)

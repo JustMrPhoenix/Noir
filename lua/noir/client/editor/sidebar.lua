@@ -2,10 +2,9 @@ local Editor = Noir.Editor or {}
 Noir.Editor = Editor
 Editor.Sidebar = Editor.Sidebar or {}
 
--- Sidebar view registry (VSCode-style). Each view contributes an activity-bar icon
--- and lazily builds its content into the shared sidebar container. Modules register
--- through Editor.Sidebar.RegisterView; the Explorer is registered at the bottom of
--- this file. A view def has these fields:
+-- Each view contributes an activity-bar icon and lazily builds its content into the
+-- shared sidebar container. The Explorer is registered at the bottom of this file.
+-- A view def has these fields:
 --   title    string  - shown in the sidebar header
 --   icon     string  - activity-bar icon (Material path)
 --   tooltip  string  - activity-bar button tooltip (defaults to title)
@@ -23,22 +22,21 @@ function Editor.Sidebar.RegisterView(id, def)
 	def.id = id
 	local existing = Editor.Sidebar.Views[id]
 	if existing then
-		-- Re-registration (script reload): drop the stale panel so it gets rebuilt.
+		-- Re-registration on a script reload; drop the stale panel so it's rebuilt.
 		if IsValid(existing.panel) then existing.panel:Remove() end
 	else
 		table.insert(Editor.Sidebar.ViewOrder, id)
 	end
 
 	Editor.Sidebar.Views[id] = def
-	-- If the frame already exists, refresh the activity bar and rebuild the content
-	-- of this view when it happens to be the active one (again, reload case).
+	-- Reload case again: the frame already exists, so refresh the bar and rebuild this
+	-- view's content if it's the active one.
 	if IsValid(Editor.Sidebar.ActivityBar) then
 		Editor.Sidebar.RebuildActivityBar()
 		if Editor.Sidebar.ActiveView == id then Editor.Sidebar.ActivateView(id, true) end
 	end
 end
 
--- Rebuild the activity-bar buttons from the registered views.
 function Editor.Sidebar.RebuildActivityBar()
 	local bar = Editor.Sidebar.ActivityBar
 	if not IsValid(bar) then return end
@@ -83,7 +81,6 @@ function Editor.Sidebar.RebuildActivityBar()
 	end
 end
 
--- Populate the sidebar header's per-view action buttons.
 function Editor.Sidebar.RebuildActions(def)
 	local holder = Editor.Sidebar.Actions
 	if not IsValid(holder) then return end
@@ -107,25 +104,22 @@ function Editor.Sidebar.RebuildActions(def)
 	end
 end
 
--- Switch the sidebar to a registered view (building its content on first use) and
--- reveal the sidebar. `initial` is used during frame setup: it suppresses the
--- click-to-collapse toggle and respects the saved visibility instead of forcing it.
+-- `initial` is for frame setup: it suppresses the click-to-collapse toggle and
+-- respects the saved visibility rather than forcing the sidebar open.
 function Editor.Sidebar.ActivateView(id, initial)
 	local def = Editor.Sidebar.Views[id]
 	if not def then return end
-	-- Clicking the already-active icon collapses the sidebar (VSCode behaviour).
+	-- Clicking the already-active icon collapses the sidebar, as VS Code does.
 	if not initial and Editor.Sidebar.ActiveView == id and Editor.Config.sidebarVisible then
 		Editor.Sidebar.Toggle()
 		return
 	end
 
-	-- Build the view's content lazily the first time it is shown.
 	if not IsValid(def.panel) then
 		def.panel = def.build(Editor.Sidebar.Content)
 		if IsValid(def.panel) then def.panel:Dock(FILL) end
 	end
 
-	-- Swap the visible view.
 	local prev = Editor.Sidebar.Views[Editor.Sidebar.ActiveView]
 	if prev and prev ~= def and IsValid(prev.panel) then
 		prev.panel:SetVisible(false)
@@ -136,7 +130,6 @@ function Editor.Sidebar.ActivateView(id, initial)
 	if IsValid(Editor.Sidebar.HeaderLabel) then Editor.Sidebar.HeaderLabel:SetText(def.title or id) end
 	Editor.Sidebar.RebuildActions(def)
 	Editor.Config.activeSidebarView = id
-	-- Reveal the sidebar when switching views interactively.
 	if not initial and not Editor.Config.sidebarVisible then
 		Editor.Config.sidebarVisible = true
 		Editor.Sidebar.Panel:SetVisible(true)
@@ -164,11 +157,9 @@ function Editor.Sidebar.Toggle()
 	Editor.Frame:InvalidateLayout()
 end
 
--- Decide which root folder (DATA / LUA / GAME) the sidebar should show for a session.
--- Files are already normalised to DATA/LUA/GAME by Noir.Utils.FixFilePath when opened,
--- so a session's stored path is exactly "in data -> DATA, in lua -> LUA, otherwise GAME".
--- When there is no file (console/unsaved tab) or following is disabled, fall back to the
--- configurable default root. Both behaviours are exposed in the Dashboard ("Editor" tab).
+-- Paths are already normalised by Utils.FixFilePath when opened, so a session's stored
+-- path maps straight onto a root. With no file, or with following disabled, fall back
+-- to the configurable default root.
 function Editor.Sidebar.GetRootPath(session)
 	local follow, default = true, "DATA"
 	if Noir.Dashboard then
@@ -181,8 +172,7 @@ function Editor.Sidebar.GetRootPath(session)
 	return default
 end
 
--- Expand every parent folder down to the active file, select it, and queue it to be
--- scrolled into view (the actual scroll happens in tree.Think once layout has settled).
+-- The scroll itself happens in tree.Think, once layout has settled.
 function Editor.Sidebar.RevealFile(folder, fileName)
 	local node = Editor.Sidebar.Root
 	if not IsValid(node) then return end
@@ -220,7 +210,6 @@ function Editor.Sidebar.RevealFile(folder, fileName)
 	Editor.Sidebar.Tree.PendingScroll = target
 end
 
--- Collapse every folder in the explorer, leaving only the top-level entries visible.
 function Editor.Sidebar.Collapse()
 	local root = Editor.Sidebar.Root
 	if not IsValid(root) then return end
@@ -247,8 +236,8 @@ function Editor.Sidebar.NavigateToActive(force)
 		folder = string.Trim(string.GetPathFromFilename(fileName) or "", "/")
 	end
 
-	-- Rebuild the tree only when the root path changes (or when forced) so switching
-	-- between files in the same root preserves the user's manually expanded folders.
+	-- Only on a root change, so switching between files in the same root preserves the
+	-- user's manually expanded folders.
 	if force or Editor.Sidebar.Path ~= path or not IsValid(Editor.Sidebar.Root) then
 		Editor.Sidebar.Path = path
 		local tree = Editor.Sidebar.Tree
@@ -264,14 +253,11 @@ function Editor.Sidebar.NavigateToActive(force)
 	Editor.Sidebar.RevealFile(folder, fileName)
 end
 
--- Built-in Explorer view (the file tree). This is the first/default sidebar view;
--- other modules can contribute their own via Editor.Sidebar.RegisterView.
 Editor.Sidebar.RegisterView("explorer", {
 	title = "Explorer",
 	icon = "icon16/folder_explore.png",
 	tooltip = "Explorer",
-	-- Pop out into the full file browser window (tree + file table) via the
-	-- activity-bar right-click menu. The sidebar itself stays a lean tree.
+	-- The sidebar stays a lean tree; the full browser is the pop-out.
 	popout = function() Noir.FileBrowser.Open() end,
 	actions = {
 		{
@@ -291,8 +277,8 @@ Editor.Sidebar.RegisterView("explorer", {
 		tree:Dock(FILL)
 		tree:SetPaintBackground(false)
 		Editor.Sidebar.Tree = tree
-		-- Reveal-into-view is deferred to Think because node positions are only valid after
-		-- the layout pass that follows the frame in which we expand the parent folders.
+		-- Deferred to Think: node positions are only valid after the layout pass that
+		-- follows the frame in which the parent folders were expanded.
 		tree.Think = function(self)
 			local target = self.PendingScroll
 			if not IsValid(target) or not IsValid(self.VBar) then return end

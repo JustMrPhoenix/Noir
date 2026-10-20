@@ -1,56 +1,39 @@
 local TableSearch = Noir.TableSearch or {}
 Noir.TableSearch = TableSearch
 
--- Reload-safety: tear down any jobs + driver hook left over from a previous load
--- before we redefine the functions below (the hook name is constant, so removal
--- works across reloads; see StopDriver). Mirrors filesearch.lua.
+-- Reload-safety: tear down jobs and the driver hook from a previous load before the
+-- functions below are redefined. Mirrors filesearch.lua.
 if TableSearch.CancelAll then TableSearch.CancelAll() end
 
-----------------------------------------------------------------------
--- Async deep table walk. Backs the REPL --find* flags (see output_format.lua's
--- Format.DeepFindAsync, which supplies the per-node `record` matcher). The walk
--- used to be a synchronous recursion that would freeze the realm it ran on
--- (server or a specific client) for the whole traversal.
+-- A generic, format-agnostic value-tree walker driven off one Think hook on a per-job
+-- per-frame time budget, exactly like FileSearch. Backs the REPL --find* flags, whose
+-- per-node matcher comes from Format.DeepFindAsync. Cycles are guarded with a `seen`
+-- set; Colors are treated as leaves.
 --
--- This engine is a generic, format-agnostic value-tree walker driven off one
--- Think hook on a per-job per-frame time budget, exactly like FileSearch: it
--- recurses over reachable tables inside a coroutine, calls `record(keyStr, k, v)`
--- for every pair (which returns 0..N result lines) and yields every `yieldEvery`
--- pairs so the driver can stop once the frame budget is spent. Cycles are guarded
--- with a `seen` set; Colors are treated as leaves (not recursed).
---
--- We recurse (LuaJIT can yield across nested Lua calls) rather than manage an
--- explicit stack: walking _G reaches 100k+ tables, and a heap table per node would
--- flood the GC and stutter the walk. Recursion uses the Lua call stack -- no
--- per-node allocation, matching the old synchronous walk's footprint.
-----------------------------------------------------------------------
+-- Recursion rather than an explicit stack (LuaJIT can yield across nested Lua calls):
+-- walking _G reaches 100k+ tables, and a heap table per node would flood the GC and
+-- stutter the walk.
 
 TableSearch.DEFAULTS = {
-	frameBudget = 0.016, -- seconds of work per frame, per job (a --find is a deliberate
-	                     -- one-off the user waits on, so budget more than a background grep)
-	maxResults = 500, -- cap on matched result lines
+	-- A --find is a deliberate one-off the user waits on, so it gets a bigger per-frame
+	-- budget than a background grep would.
+	frameBudget = 0.016,
+	maxResults = 500,
 	yieldEvery = 512, -- pairs processed between coroutine yields
-	maxDepth = 100 -- recursion cap so an adversarial deep chain can't overflow the stack
+	maxDepth = 100 -- keeps an adversarial deep chain from overflowing the stack
 }
 
-TableSearch.Jobs = TableSearch.Jobs or {} -- array of live jobs
+TableSearch.Jobs = TableSearch.Jobs or {}
 TableSearch.JobCounter = TableSearch.JobCounter or 0
 
 local HOOK_ID = "NoirTableSearchDriver"
 
-----------------------------------------------------------------------
--- The coroutine body: breadth-first walk over reachable tables.
+-- BFS rather than DFS so a table reachable by several paths is reported and descended
+-- via its shortest one: it's marked `seen` and given its keyStr on enqueue.
 --
--- BFS (not DFS) so the first time a table is reached is always via a fewest-hops path:
--- we mark it `seen` and record its keyStr on ENQUEUE, so a table reachable by several
--- paths is reported/descended via its SHORTEST path. `queue` holds {tbl, path, depth};
--- processed entries are cleared to false so their path strings can be GC'd.
---
--- The per-pair hot path is deliberately lean: test(k, v) is a cheap match probe that
--- builds NO access-path string. The (relatively expensive) keyStr -- and the render()
--- that formats a result line -- are computed only when there's a match or we're about
--- to enqueue a child table, never for the millions of non-matching leaves.
-----------------------------------------------------------------------
+-- The per-pair hot path is deliberately lean -- test(k, v) builds no access-path
+-- string. keyStr and render() are relatively expensive, so they run only on a match or
+-- an enqueue, never for the millions of non-matching leaves.
 local function searchCoroutine(job)
 	local seen = job.seen
 	local test = job.test
@@ -77,8 +60,8 @@ local function searchCoroutine(job)
 			job.nodesVisited = job.nodesVisited + 1
 
 			local desc = test(k, v)
-			-- `not seen[v]` here is the shortest-path guard: a table already enqueued was
-			-- reached via an equal-or-shorter path, so we don't enqueue it again.
+			-- The shortest-path guard: an already-enqueued table was reached via an
+			-- equal-or-shorter path.
 			local enqueue = depth < maxDepth and istable(v) and not IsColor(v)
 				and not seen[v] and not (skipDescend and skipDescend(k))
 			if desc or enqueue then
@@ -111,9 +94,6 @@ local function searchCoroutine(job)
 	end
 end
 
-----------------------------------------------------------------------
--- Driver: resume each job's coroutine until its frame budget is spent.
-----------------------------------------------------------------------
 function TableSearch.DriveJob(job)
 	local start = SysTime()
 	while job.running and coroutine.status(job.co) ~= "dead" do
@@ -158,12 +138,9 @@ local function removeJob(job)
 	if #TableSearch.Jobs == 0 then TableSearch.StopDriver() end
 end
 
-----------------------------------------------------------------------
--- Lifecycle. opts: root (the table to walk), test(k, v) -> desc|nil (cheap match probe),
--- render(keyStr, v, desc) -> {lines}, skipDescend(k) -> bool, frameBudget, maxResults,
--- yieldEvery, maxDepth, onDone(job, completed).
--- Returns the job (use job.results / job.truncated / TableSearch.CancelJob).
-----------------------------------------------------------------------
+-- opts: root, test(k, v) -> desc|nil, render(keyStr, v, desc) -> {lines},
+-- skipDescend(k) -> bool, frameBudget, maxResults, yieldEvery, maxDepth,
+-- onDone(job, completed). Returns the job, carrying .results and .truncated.
 function TableSearch.Start(opts)
 	if not opts.test or not opts.render then
 		Noir.Error("TableSearch: test/render matcher not supplied\n")
@@ -194,12 +171,10 @@ function TableSearch.Start(opts)
 		startTime = SysTime()
 	}
 
-	-- Never walk into our own live bookkeeping. The root is often _G, which reaches
-	-- Noir.TableSearch.Jobs -> this job -> its `seen`/`results`. Descending into those
-	-- iterates a table we are concurrently mutating (undefined in Lua; LuaJIT's next
-	-- loops forever), and `results` is self-feeding -- every result line contains the
-	-- search term, so matching it appends another matching line, without end. Marking
-	-- them (and the Jobs list / this job) as already-seen makes the walk skip them.
+	-- The root is often _G, which reaches Jobs -> this job -> its own `seen`/`results`.
+	-- Descending there iterates a table we're concurrently mutating (LuaJIT's next loops
+	-- forever), and `results` is self-feeding: every result line contains the search
+	-- term, so matching it appends another matching line without end.
 	job.seen[job.seen] = true
 	job.seen[job.results] = true
 	job.seen[job] = true
@@ -211,10 +186,9 @@ function TableSearch.Start(opts)
 	return job
 end
 
--- Free a finished job's heavy per-search state. `seen` alone can hold hundreds of
--- thousands of tables after a full _G walk, and the coroutine keeps its whole stack
--- alive -- don't wait for GC to notice the job went unreferenced. Lightweight metadata
--- (id, matched, nodesVisited, elapsed, truncated) is kept for post-hoc inspection.
+-- `seen` alone can hold hundreds of thousands of tables after a full _G walk, and the
+-- coroutine keeps its whole stack alive, so don't wait for GC to notice. The
+-- lightweight metadata is kept for post-hoc inspection.
 local function clearJobData(job)
 	job.seen = nil
 	job.co = nil
@@ -233,7 +207,7 @@ function TableSearch.Finish(job, completed)
 	clearJobData(job) -- after onDone, which consumes job.results
 end
 
--- Cancel one job. Does NOT fire onDone (the caller initiated it).
+-- Does NOT fire onDone, since the caller initiated this.
 function TableSearch.CancelJob(job)
 	if not job then return end
 	job.cancelled = true
@@ -243,7 +217,6 @@ function TableSearch.CancelJob(job)
 	clearJobData(job)
 end
 
--- Cancel everything (reload cleanup).
 function TableSearch.CancelAll()
 	for _, job in ipairs(TableSearch.Jobs) do
 		job.cancelled = true
