@@ -402,6 +402,14 @@ function PANEL:RunQuery(mode, params)
 		end
 	})
 
+	-- SendRemote returns nil when the request couldn't be sent at all (server
+	-- doesn't run Noir -- it already logged why). Say so in the status label rather
+	-- than leaving "Searching server..." up for a reply that will never come.
+	if not reqId then
+		self.StatusLabel:SetText("Server: " .. Noir.Network.NoRemoteError)
+		return
+	end
+
 	self.PendingRemote = reqId
 	timer.Simple(5, function()
 		if not IsValid(self) then return end

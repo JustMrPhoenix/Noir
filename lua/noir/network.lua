@@ -64,6 +64,38 @@ local function isLocalDest(dst)
 	return dst == "server" or dst == "shared"
 end
 
+-- Would a frame to `dst` have to leave this machine? "self" and (on a client) our
+-- own LocalPlayer are delivered in-process; on the server, "server" is us.
+local function isRemoteDest(dst)
+	if dst == "self" then return false end
+	if CLIENT and dst == LocalPlayer() then return false end
+	if SERVER and normDest(dst) == "server" then return false end
+	return true
+end
+
+-- Wording shared by every "can't reach the server" path, so the reason reads the
+-- same in the console, in a status label and in a synthesised error result.
+Network.NoRemoteError = "this server does not run Noir"
+
+-- Can this realm put a frame on the wire at all? The net string is registered
+-- server-side, so a client only has it after connecting to a server that runs
+-- Noir; without it net.Start raises "Tried to start an unregistered net message".
+function Network.IsAvailable()
+	return util.NetworkStringToID(tag) ~= 0
+end
+
+-- Gate for a feature that needs to reach `dst` over the network. True when a send
+-- can go through; otherwise prints the reason (prefixed with the feature name, if
+-- given) and returns false. Anything that would open a channel to a server which
+-- may not run Noir calls this first, so the feature reports itself unavailable
+-- instead of erroring inside net.Start.
+function Network.CanReach(dst, what)
+	if not isRemoteDest(dst) then return true end
+	if Network.IsAvailable() then return true end
+	Noir.Error(what and (what .. ": ") or "", Network.NoRemoteError, "\n")
+	return false
+end
+
 local function senderKey(sender)
 	return sender ~= Entity(0) and sender:SteamID() or "SERVER"
 end
@@ -358,7 +390,16 @@ local function originate(ch, op, message, payload, extra, dst)
 	if (CLIENT and dst == LocalPlayer()) or (SERVER and normDest(dst) == "server") then
 		extra.string = payload
 		endpointDeliver(SERVER and Entity(0) or LocalPlayer(), ch.id, op, message, extra)
-		return
+		return true
+	end
+
+	-- Last line of defence for a send that has to hit the wire: without the net
+	-- string net.Start would raise. Callers should test Network.CanReach and report
+	-- the feature as unavailable; refusing here keeps a missed one from erroring in
+	-- the middle of unrelated code.
+	if not Network.IsAvailable() then
+		Noir.Error("Cannot send on the ", tostring(ch.type or "?"), " channel: ", Network.NoRemoteError, "\n")
+		return false
 	end
 
 	local cid = ch.id
@@ -370,7 +411,7 @@ local function originate(ch, op, message, payload, extra, dst)
 	-- payloads fall through to the chunked path below.
 	if #payload <= MAX_CHUNK_SIZE then
 		emitQuick(fromEnt, dest, cid, op, message, extra, payload)
-		return
+		return true
 	end
 
 	local seq = ch.nextSeq or 0
@@ -385,6 +426,8 @@ local function originate(ch, op, message, payload, extra, dst)
 			emitPart(fromEnt, dest, cid, seq, chunk)
 		end)
 	end
+
+	return true
 end
 
 -- Send the opening message of a channel (carries the initial payload + metadata).
@@ -397,7 +440,9 @@ function Network.OpenSend(channelId, payload, data)
 	data = data or {}
 	data.type = ch.type
 	data.target = ch.target
-	originate(ch, "open", "", payload, data, ch.target)
+	-- False when the send couldn't leave this machine (no net string); callers use
+	-- it to tell the user the feature is unavailable rather than wait for a reply.
+	return originate(ch, "open", "", payload, data, ch.target)
 end
 
 -- Send a message on an open channel. Either side, any number of times, no timeout.
@@ -418,12 +463,13 @@ function Network.SendOnChannel(channelId, message, payload, target)
 		end
 	end
 
-	originate(ch, "msg", message, payload, nil, dst)
+	return originate(ch, "msg", message, payload, nil, dst)
 end
 
 -- Fire-and-forget: open a one-shot channel, send its payload, drop our record. No
 -- replies; the responder drops its record right after the open handler.
 function Network.Fire(chType, payload, target)
+	if not Network.CanReach(target, chType) then return end
 	local id = Network.OpenChannel(chType, target)
 	Network.OpenSend(id, payload)
 	Network.Channels[id] = nil
@@ -439,7 +485,7 @@ function Network.CloseChannel(channelId, target)
 	-- local-only, and when the server isn't running Noir the net string is
 	-- unregistered (net.Start would error). Either way, just drop it locally so
 	-- unsubscribing still works.
-	if target ~= "self" and util.NetworkStringToID(tag) ~= 0 then
+	if target ~= "self" and Network.IsAvailable() then
 		if CLIENT then
 			net.Start(tag)
 			net.WriteUInt(3, UIntSize)
@@ -475,6 +521,9 @@ Network.PendingRequests = Network.PendingRequests or {} -- requestId -> true (in
 
 function Network.Request(chType, target, payload, onReply, message)
 	message = message or "result"
+	-- Nothing to wait for if the request can't be sent (server without Noir): bail
+	-- before registering a reply handler that would never fire.
+	if not Network.CanReach(target, chType) then return end
 	local id = Network.OpenChannel(chType, target)
 	if not id then return end
 	Network.PendingRequests[id] = true

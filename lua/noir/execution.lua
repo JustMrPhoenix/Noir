@@ -209,14 +209,53 @@ local function parseOutputFlags(code, data)
 	end
 end
 
--- When the server isn't running Noir, pick a fallback runtime to speak instead:
--- GCompute first (it streams real output back), then luadev. Returns the compat
--- sender module (Noir.SendCode-shaped .SendCode), or nil if neither is usable.
--- Shared with the REPL so its target selector can keep non-self targets.
+-- Fallback runtimes by convar name, in the order "auto" prefers them: GCompute first
+-- (it streams real output back), luadev second (fire-and-forget).
+local FALLBACKS = {
+	{name = "gcompute", get = function() return Noir.GCompute end},
+	{name = "luadev", get = function() return Noir.LuaDev end},
+}
+
+-- Which fallback to use when the server has no Noir. "auto" takes the first usable
+-- one; naming one pins it (so a server running both can be tested against either);
+-- "none" turns fallbacks off, making a remote run fail like it did before they existed.
+Noir.FallbackConvar = CLIENT and CreateConVar("noir_fallback", "auto", FCVAR_ARCHIVE,
+	"Runtime to fall back to when the server does not run Noir: auto, gcompute, luadev, none")
+
+-- The fallback the current convar setting resolves to, or nil if none is usable.
+-- Returns the compat sender module (Noir.SendCode-shaped .SendCode) plus, when there
+-- is none, the reason -- so callers can say whether nothing was available or the
+-- pinned one just isn't here. Shared with the REPL so its target selector can keep
+-- non-self targets.
 function Noir.RemoteFallback()
-	if Noir.GCompute and Noir.GCompute.IsAvailable() then return Noir.GCompute end
-	if Noir.LuaDev and Noir.LuaDev.IsAvailable() then return Noir.LuaDev end
-	return nil
+	local mode = Noir.FallbackConvar and string.lower(string.Trim(Noir.FallbackConvar:GetString())) or "auto"
+	if mode == "none" then return nil, "fallbacks are disabled (noir_fallback none)" end
+
+	for _, entry in ipairs(FALLBACKS) do
+		if mode == "auto" or mode == entry.name then
+			local module = entry.get()
+			if module and module.IsAvailable() then return module end
+			-- Pinned to this one: don't silently use the other.
+			if mode == entry.name then
+				return nil, Format("%s is pinned by noir_fallback, but is not usable here", entry.name)
+			end
+		end
+	end
+
+	if mode ~= "auto" then return nil, Format("unknown noir_fallback value %q", mode) end
+	return nil, "this server does not run Noir, GCompute, or luadev"
+end
+
+-- Human-readable name for a run target, for status/log text ("server", "all
+-- clients", "shared", or a player's nick). Used by the "Sending to ..." status
+-- indicators; "self" never reaches those (self runs are local and instant).
+function Noir.TargetLabel(target)
+	if target == "self" then return "self" end
+	if target == "server" then return "server" end
+	if target == "clients" then return "all clients" end
+	if target == "shared" then return "shared (client + server)" end
+	if isentity(target) and IsValid(target) and target:IsPlayer() then return target:Nick() end
+	return tostring(target)
 end
 
 -- Suffix noting the fallback runtime a non-self run to the current server goes
@@ -224,22 +263,35 @@ end
 -- Appended to run-status text so it's clear the run used a fallback.
 function Noir.RemoteFallbackSuffix(target)
 	if target == "self" then return "" end
-	if util.NetworkStringToID(Noir.Network.Tag) ~= 0 then return "" end
+	if Noir.Network.IsAvailable() then return "" end
 	local fallback = Noir.RemoteFallback()
 	if fallback == Noir.GCompute then return " [via GCompute]" end
 	if fallback == Noir.LuaDev then return " [via luadev]" end
 	return ""
 end
 
+-- The name a run executes under: Noir's own name for whatever started it -- an editor
+-- tab name, an autorun file name, "Noir.replN" for a REPL submission. It's the chunk
+-- name the code is compiled with, so errors read "<name>:<line>: ...", which is what
+-- Utils.ParseLuaError pulls the line back out of for the editor's Monaco marker.
+-- Normalised in one place (SendCode) so the remote fallbacks can name their runs the
+-- same way instead of each inventing a default.
+function Noir.RunName(identifier)
+	if not isstring(identifier) or identifier == "" then return "Noir.Run" end
+	return identifier
+end
+
 function Noir.SendCode(code, target, identifier, channelId, opts)
-	if target ~= "self" and util.NetworkStringToID(Noir.Network.Tag) == 0 then
+	identifier = Noir.RunName(identifier)
+
+	if target ~= "self" and not Noir.Network.IsAvailable() then
 		-- Noir isn't on the server. Fall back to a runtime the server does run
 		-- (GCompute, else luadev) and this client can speak; otherwise error.
-		local fallback = Noir.RemoteFallback()
+		local fallback, reason = Noir.RemoteFallback()
 		if fallback then
 			return fallback.SendCode(code, target, identifier, channelId, opts)
 		end
-		Noir.ErrorT("This server does not run Noir, GCompute, or luadev")
+		Noir.ErrorT("Cannot run remotely: ", reason)
 	end
 
 	-- Ensure a run channel exists for this id (callers normally OpenChannel first to
@@ -346,7 +398,16 @@ function Noir.Run(code, target, onResult, identifier, opts)
 		end, id, "run")
 	end
 
-	Noir.SendCode(code, target, identifier, id, opts)
+	-- Documented to return nil on failure: SendCode throws when a remote target is
+	-- unreachable (server without Noir and no GCompute/luadev fallback -- it logs the
+	-- reason itself). Tear the channel down rather than hand back a dead one.
+	local ok, err = pcall(Noir.SendCode, code, target, identifier, id, opts)
+	if not ok then
+		Noir.Debug("Noir.Run send failed", err)
+		Noir.Network.CloseChannel(id)
+		return
+	end
+
 	return id
 end
 

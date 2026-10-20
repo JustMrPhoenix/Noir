@@ -450,7 +450,13 @@ function PANEL:UpdateProgress()
 
 	if s.pendingRemote then parts[#parts + 1] = "server: waiting..." end
 	if #parts == 0 then
-		self.Progress.Text = Format("%s%d results", s.cancelled and "Cancelled. " or "Done. ", #(s.results or {}))
+		-- remoteError is set when the server leg never ran (e.g. no Noir there), so
+		-- "Done. 3 results" doesn't read as if the server was searched.
+		self.Progress.Text = Format(
+			"%s%d results%s",
+			s.cancelled and "Cancelled. " or "Done. ", #(s.results or {}),
+			s.remoteError and Format(" (server: %s)", s.remoteError) or ""
+		)
 	else
 		local text = table.concat(parts, ", ")
 		if s.pendingLocal and s.localPhase ~= "scanning" and s.localCurrentDir and s.localCurrentDir ~= "" then
@@ -557,6 +563,16 @@ function PANEL:StartSearch()
 				if UI.Selected == search then self:UpdateProgress() end
 			end
 		})
+
+		-- nil means the request never went out (server doesn't run Noir -- SendRemote
+		-- logged why): clear the pending flag so the row doesn't spin forever.
+		if not requestId then
+			search.pendingRemote = false
+			search.remoteError = Noir.Network.NoRemoteError
+			self:UpdateSearchRow(search)
+			self:UpdateProgress()
+			return
+		end
 
 		search.remoteRequestId = requestId
 		-- Server silently drops unauthorized requests; time out the spinner.

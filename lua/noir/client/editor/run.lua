@@ -120,6 +120,16 @@ function Editor.Run.Execute(session, target)
 		end, id)
 	end
 
+	-- Remote run: show an in-flight "Sending to ..." indicator (with the fallback
+	-- suffix) until the first reply replaces it. Self runs are local and instant, so
+	-- they skip it. A SWEP/SENT warning below may override this, which is intended.
+	if target ~= "self" then
+		Editor.MonacoPanel:SetStatus(
+			Format("Sending to %s...%s", Noir.TargetLabel(target), Noir.RemoteFallbackSuffix(target)),
+			Color(70, 130, 200), true
+		)
+	end
+
 	-- SWEP/SENT: flag the run with the tab's effective entity type so the target realm
 	-- wraps the body in Start/End. Registering needs both realms, so nudge toward Shared.
 	local entType = Editor.Session.GetEntType(session)
@@ -139,7 +149,16 @@ function Editor.Run.Execute(session, target)
 		end
 	end
 
-	Noir.SendCode(session.code, target, session.name, id, runOpts)
+	-- SendCode throws when a remote target is unreachable (no Noir on the server and
+	-- no GCompute/luadev fallback). Catch it here -- Execute runs from a keybind /
+	-- the Monaco code callback, where an uncaught error would just spam the console
+	-- and leave the tab looking like it ran.
+	local ok, err = pcall(Noir.SendCode, session.code, target, session.name, id, runOpts)
+	if not ok then
+		Editor.MonacoPanel:SetStatus(Format("Could not run: %s", tostring(err)), Color(150, 0, 0), true)
+		session.runChannels[id] = nil
+		Noir.Network.CloseChannel(id)
+	end
 end
 
 function Editor.Run.UpdateCOH()

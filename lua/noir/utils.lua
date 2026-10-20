@@ -237,9 +237,18 @@ function Utils.FileReadable(filePath, fileName)
 	return true
 end
 
+-- Pull the line number and message out of a Lua error raised by a run named
+-- `identifier` (the chunk name -- see Noir.RunName). The name can sit mid-string:
+-- the GCompute fallback prefixes the chunk name with who ran it, and luadev's server
+-- does the same. Stop at the first newline so a traceback (GCompute appends one)
+-- doesn't end up in a status line or an editor marker.
 function Utils.ParseLuaError(message, identifier)
 	if not isstring(message) then return Noir.Format.FormatShort(message), 0 end
-	local line, msg = string.match(message, string.PatternSafe(identifier) .. ":(%d*):(.+)")
+	local line, msg = string.match(message, string.PatternSafe(identifier) .. ":(%d*):([^\r\n]+)")
+	-- No match: the error was raised somewhere other than this run's own chunk (a
+	-- callee's file, or a runtime that named the chunk its own way). Show its first
+	-- line rather than nothing, with no line to point at.
+	if not msg then return string.match(message, "^[^\r\n]*") or message, 0 end
 	return msg, line
 end
 

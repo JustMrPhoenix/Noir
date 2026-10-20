@@ -2127,7 +2127,20 @@ end
 
 renderStatements = function(stmts, out, rctx)
 	for i = 1, #stmts do
+		local before = #out
 		renderStatement(stmts[i], out, rctx)
+		-- Lua ambiguous-syntax guard. A statement whose first line begins with
+		-- '(' (a call whose callee is a parenthesized expression, or a setindex
+		-- onto a parenthesized object) is parsed as a call/index continuation of
+		-- the previous line: `f()\n(g)()` means `f()(g)()`. A leading ';' (empty
+		-- statement, which LuaJIT accepts) breaks the two apart unambiguously.
+		local first = out[before + 1]
+		if first then
+			local lead = first:match("^%s*")
+			if first:sub(#lead + 1, #lead + 1) == "(" then
+				out[before + 1] = lead .. ";" .. first:sub(#lead + 1)
+			end
+		end
 	end
 end
 
@@ -2986,6 +2999,17 @@ local function valueDiamondInfo(ctx, pc)
 			local pi = proto.ins[p]
 			if pi.op == INST.JMP and pi.j == join then lastJmp = p end
 		end
+		-- Only an UNCONDITIONAL exit JMP orphans a dead const tail (the `KPRI rs,true`
+		-- LuaJIT leaves after the else arm's `KPRI rs,false; JMP=>join`). If the exit JMP
+		-- is instead the bridge of a preceding test (IST/ISF/ISTC/ISFC/cmp), the "tail" is
+		-- that test's REACHABLE fall-through -- e.g. a nested value `or` in the then arm,
+		-- `UGET err; IST err; JMP=>join; KSTR "Unknown"` (urlimage.GetStartupFailure's
+		-- `not ok and (err or "Unknown")`) -- and trimming it would drop the live second
+		-- value, collapsing the fold to a scope-escaping fallback.
+		if lastJmp and lastJmp > lo then
+			local prev = proto.ins[lastJmp - 1].op
+			if isCmpOrTest(prev) or prev == INST.ISTC or prev == INST.ISFC then return hi end
+		end
 		if lastJmp and isDeadConstTail(proto, lastJmp + 1, hi, rs) then return lastJmp - 1 end
 		return hi
 	end
@@ -3746,6 +3770,22 @@ end
 -- a partial match defers to structIf rather than emitting a guess.
 -- Real code: DHorizontalList.Rebuild `breakLine`.
 
+-- Does `node` never evaluate to the boolean `false`? (It may be nil, or any truthy
+-- value.) This licenses `X or nil` == X on a short-circuit's else path: a comparison,
+-- `not`, or `and` CAN be false, so they conservatively return false; an `or` is never
+-- false iff its rhs (the value taken when the lhs is falsy) is never false.
+local function neverFalse(node)
+	local k = node.kind
+	if k == "prim" then return node.v ~= "false" end -- nil and true are not `false`
+	if k == "const" or k == "table" or k == "func" or k == "concat" then return true end
+	if k == "unop" then return node.op == "#" or node.op == "-" end -- length/negation: numbers
+	if k == "binop" then
+		if ARITH_STR[node.op] then return true end -- arithmetic yields a number
+		if node.op == "or" then return neverFalse(node.rhs) end
+	end
+	return false
+end
+
 -- Fold `if cond then thenExpr else elseExpr` (cond selects thenExpr when its test's
 -- JMP fires, i.e. when cond is truthy) into one value expression, or nil when it
 -- can't be expressed soundly as and/or. `cond` is the raw comparison/test expression.
@@ -3757,7 +3797,11 @@ local function condValueNode(cond, thenExpr, elseExpr)
 		if tp == ep then return { kind = "prim", v = tp } end -- cond is dead
 		if tp == "true" and ep == "false" then return isBooleanExpr(cond) and cond or nil end
 		if tp == "false" and ep == "true" then return isBooleanExpr(cond) and negate(cond) or nil end
-		return nil -- true/nil, nil/false, ...: not a clean boolean
+		-- The remaining combos each involve `nil` -- (true,nil), (nil,true), (nil,false),
+		-- (false,nil). Fall through: each folds through the same-signed tp/ep branch below
+		-- with `nil` flowing as the plain then/else expr (e.g. (nil,false) -> `cond and nil`,
+		-- (false,nil) -> `not cond and nil`), which the `guard and V or nil` idiom needs
+		-- (gm_request.IsServerGamemode: the nested comparison's `... == v` -> `nil` sink).
 	end
 	-- then == false: `not cond and elseExpr` -- sound for ANY cond (`not cond` is boolean:
 	-- cond truthy -> false [matches the false then-arm], else -> elseExpr).
@@ -3779,6 +3823,23 @@ local function condValueNode(cond, thenExpr, elseExpr)
 	if ep == "true" then
 		if not isBooleanExpr(cond) then return nil end
 		return { kind = "binop", op = "or", lhs = negate(cond), rhs = thenExpr }
+	end
+	-- then == nil: `if cond then nil else X` == `not cond and X or nil`, sound when X can
+	-- never be the boolean `false` (so `X or nil` == X on the else path). This is LuaJIT's
+	-- `guard and V or nil` idiom, whose guard-false and a nested comparison-false path share
+	-- one `KPRI rs,nil` sink -- e.g. `self.t[k] and self.t[k].g == v or nil`
+	-- (gm_request.IsServerGamemode). Only reached when elseExpr isn't itself a prim const
+	-- (those are settled by the both-arms-constant block above).
+	if tp == "nil" and neverFalse(elseExpr) then
+		return { kind = "binop", op = "or",
+			lhs = { kind = "binop", op = "and", lhs = negate(cond), rhs = elseExpr },
+			rhs = { kind = "prim", v = "nil" } }
+	end
+	-- else == nil: the mirror, `if cond then X else nil` == `cond and X or nil`, same gate.
+	if ep == "nil" and neverFalse(thenExpr) then
+		return { kind = "binop", op = "or",
+			lhs = { kind = "binop", op = "and", lhs = cond, rhs = thenExpr },
+			rhs = { kind = "prim", v = "nil" } }
 	end
 	-- Neither arm constant: a genuine ternary `cond and thenExpr or elseExpr`, sound only
 	-- when thenExpr is always truthy (otherwise the `or` would swallow a falsy then-value).

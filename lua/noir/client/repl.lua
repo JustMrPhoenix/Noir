@@ -197,12 +197,14 @@ function PANEL:SetTarget(label, target, icon)
 	-- fall back to self rather than letting the run fail at send time. Keep the
 	-- persisted preference untouched so the choice restores on a Noir-capable server.
 	local fellBack = false
-	if target ~= "self" and util.NetworkStringToID(Noir.Network.Tag) == 0 then
-		local fallback = Noir.RemoteFallback()
+	if target ~= "self" and not Noir.Network.IsAvailable() then
+		local fallback, reason = Noir.RemoteFallback()
 		if fallback then
 			self:SetStatus("Server has no Noir - using " .. (fallback == Noir.GCompute and "GCompute" or "luadev") .. " fallback", Color(150, 100, 0), true)
 		else
-			self:SetStatus("Server isn't running Noir - falling back to self", Color(150, 0, 0), true)
+			-- `reason` says which way it failed: nothing available, or noir_fallback
+			-- pinning/disabling the one that would have been used.
+			self:SetStatus(Format("No remote runtime (%s) - falling back to self", reason), Color(150, 0, 0), true)
 			label, target, icon = "Run on self", "self", "icon16/user.png"
 			fellBack = true
 		end
@@ -490,6 +492,15 @@ function PANEL:OnCode(code)
 	Noir.Environment.RegisterHandler(function(...)
 		Noir.Utils.ForwardPanelMessage(self, self.Target, identifier, ...)
 	end, id)
+
+	-- Remote run: show an in-flight "Sending to ..." indicator (with the fallback
+	-- suffix) until the first reply replaces it. Self runs resolve locally and instantly.
+	if self.Target ~= "self" then
+		self:SetStatus(
+			Format("Sending to %s...%s", Noir.TargetLabel(self.Target), Noir.RemoteFallbackSuffix(self.Target)),
+			Color(70, 130, 200), true
+		)
+	end
 
 	local succ, err = pcall(Noir.SendCode, code, self.Target, identifier, id)
 	if not succ then

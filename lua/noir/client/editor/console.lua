@@ -177,7 +177,16 @@ function Editor.Console.Evaluate(code, target, label)
 		if message == "run" then Noir.Network.CloseChannel(channelId) end
 	end, id)
 
-	Noir.SendCode(code, target, label, id)
+	-- An unreachable target (server without Noir or a fallback) makes SendCode throw;
+	-- Evaluate is called straight from UI handlers (the entity-search pick), so
+	-- report it in the console and drop the channel instead of erroring out of them.
+	local ok, err = pcall(Noir.SendCode, code, target, label, id)
+	if not ok then
+		Noir.Network.CloseChannel(id)
+		panel:AppendText(Format("--[[Could not evaluate on %s: %s]]", Noir.TargetLabel(target), tostring(err)))
+		return
+	end
+
 	Editor.Console.FocusMain()
 	return id
 end

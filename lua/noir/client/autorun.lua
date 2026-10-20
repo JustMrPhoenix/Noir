@@ -186,8 +186,17 @@ function Autorun.RunScript(script, callback)
 		end
 	end
 
-	-- Server execution
-	if runServer then Noir.SendCode(content, "server", identifier) end
+	-- Server execution. SendCode throws on an unreachable target (server without
+	-- Noir and no GCompute/luadev fallback); autorun runs during Noir.Load with the
+	-- crash-detection flag set, so let that abort the script rather than the load.
+	if runServer then
+		local sent, sendErr = pcall(Noir.SendCode, content, "server", identifier)
+		if not sent then
+			Noir.Error("Autorun could not run ", identifier, " on the server: ", tostring(sendErr), "\n")
+			if callback then callback(false, sendErr) end
+			return false
+		end
+	end
 	if callback then callback(true) end
 	return true
 end

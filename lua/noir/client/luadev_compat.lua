@@ -13,6 +13,14 @@ Noir.LuaDev = LuaDev
 -- values back to the sender. So after dispatching we deliver a single synthetic
 -- reply on the run channel so the editor/REPL shows completion (with a note) rather
 -- than hanging forever waiting for replies that never arrive.
+--
+-- Naming: luadev's `who` argument is the run's identity -- the target compiles the
+-- chunk under it, so it's what the remote realm's errors and logs are named after.
+-- We pass Noir's own name for the run (the editor tab, the autorun file, "Noir.replN"),
+-- the same string a native Noir run compiles under. Note the luadev SERVER wraps it
+-- before running (GetPlayerIdentifier in luadev_sv): the chunk ends up named
+-- `Nick<mytab.lua>`, with any [] in our name swapped for {} -- attributed, but not
+-- verbatim. That only affects the remote's own console; nothing comes back to parse.
 
 LuaDev.Tag = "luadev1"
 
@@ -38,20 +46,30 @@ end
 -- Deliver a synthetic run result to the channel's handlers without networking.
 -- Local-only, so we dispatch straight to the channel handlers with a sender chosen
 -- from the target (see senderFor); DispatchChannel is a no-op if the channel is gone.
+--
+-- The two halves of a "run" answer have different shapes (Format.FormatMessage): a
+-- failure's payload is the error STRING, a success's payload is the list of return
+-- values. So the note rides as a single-value list, preformatted so it's emitted
+-- verbatim instead of being re-quoted as a Lua string literal.
 local function synthReply(channelId, target, done, note)
-	local body = Noir.Format.FormatMessage("run", {done, note, opts = {}}, nil)
+	local opts = done and {preformatted = true} or {}
+	local body = Noir.Format.FormatMessage("run", {done, done and {note} or note}, opts)
 	Noir.Network.DispatchChannel(channelId, senderFor(target), "run", {string = body})
 end
 
 -- Dispatch a run through luadev. Signature mirrors Noir.SendCode so the fallback
 -- branch there is a drop-in. Returns the run channel id.
 function LuaDev.SendCode(code, target, identifier, channelId, opts)
+	-- Noir.SendCode normalises this (Noir.RunName), so it's always a usable name.
 	channelId = channelId or Noir.Network.OpenChannel("runCode", target)
-	Noir.Network.EnsureRecord(channelId, {
+	local ch = Noir.Network.EnsureRecord(channelId, {
 		type = "runCode",
 		target = target,
 		opener = LocalPlayer(),
 	})
+
+	-- Same friendly channel label a native run gets (noir_unsubscribe listing).
+	ch.label = identifier
 
 	-- SWEP/SENT parity: luadev auto-registers from extra.swep / extra.sent.
 	local extra
@@ -83,7 +101,8 @@ function LuaDev.SendCode(code, target, identifier, channelId, opts)
 		return channelId
 	end
 
-	synthReply(channelId, target, true,
-		"sent via luadev fallback -- this server has no Noir, so run output and return values are not sent back")
+	synthReply(channelId, target, true, Format(
+		"-- sent as %q via luadev fallback; this server has no Noir, so run output and return values are not sent back",
+		identifier))
 	return channelId
 end

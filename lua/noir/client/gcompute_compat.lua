@@ -26,13 +26,23 @@ Noir.GCompute = GCompute_
 --    prefixed MsgC message. Live matters because such output can span several
 --    execution slices.
 --
+-- Naming: the run is compiled under a sourceId built from Noir's own name for it
+-- (see sourceIdFor) instead of GCompute's default, so the target realm's errors read
+-- "...mytab.lua:12: ..." and the editor can place its Monaco marker from them.
+--
+-- Errors (stderr / compiler stderr) are NOT streamed as console output -- they're
+-- buffered and delivered as the run's failure payload, exactly like a native Noir run
+-- ("run" with done = false), so the console renders them as the run's ERROR answer and
+-- the editor/REPL get a string they can parse the name+line out of.
+--
 -- Completion: GCompute does NOT deliver a Terminated StateChanged to the initiating
 -- client for an immediate remote run (verified against a live server: stdout events
--- fire, StateChanged never does). So completion is status-only: the output has
--- already been streamed/buffered, so we just mark the run green/red. We settle a
+-- fire, StateChanged never does). So completion is inferred, not signalled: the
+-- output has already been streamed/buffered, so we just answer the run. We settle a
 -- short quiet period after the last write (a bounded fallback covers a run that
 -- writes nothing), emit the buffered code block (or flush the trailing console
--- line), send the terminal "run" reply, and dispose the reusable context.
+-- line), send the terminal "run" reply (carrying the error text, if any), and
+-- dispose the reusable context.
 --
 -- Note: unlike Noir, GCompute only detours _G.print/Msg WHILE the top-level code runs
 -- and restores them when it returns (gluaexecutioninstance Start), so late output from
@@ -87,6 +97,29 @@ local function senderFor(target)
 	return Entity(0) -- "server" and "shared"
 end
 
+-- GCompute compiles a run with `sourceId` as its chunk name, so that string is what
+-- the target realm's error messages are prefixed with. Left nil it defaults to
+-- "[<userid>]<nick>" -- who ran the code, but not what was run. This is someone else's
+-- server, so keep that attribution for its console and append Noir's name for the run:
+-- "[STEAM_0:1:1]Bob/mytab.lua". The Noir name goes LAST on purpose -- the editor and the
+-- REPL find "<their name>:<line>:" inside the error text to place a Monaco marker, which
+-- only works while the name is immediately followed by the line number.
+local function sourceIdFor(identifier)
+	local ownerId = GLib.GetLocalId()
+	-- GetUserName falls back to the user id itself, so this is never nil.
+	return "[" .. ownerId .. "]" .. GCompute.PlayerMonitor:GetUserName(ownerId) .. "/" .. identifier
+end
+
+-- The console renders text through Monaco's Lua tokenizer, and GLib's stack traces
+-- are full of "[[C]: -1]"-style frames (a bracketed location whose own text starts
+-- with "[" -- our sourceId does too). An unterminated "[[" puts the tokenizer into
+-- long-string state, which miscolors everything up to the next "]]" -- in practice
+-- the NEXT command's output, since our own "--[[label]]" prefixes end with one. Split
+-- the pair so it can't open one; it's cosmetic noise in a trace either way.
+local function splitLongBrackets(text)
+	return (string.gsub(text, "%[%[", "[ ["))
+end
+
 -- Dispatch a run message (output / result) to this channel's handlers with a chosen
 -- sender. Local-only (the fallback always delivers to the initiator itself), so this
 -- mirrors Environment.SendMessage's local path but lets us pick the sender and skips
@@ -99,12 +132,16 @@ end
 -- Dispatch a run through GCompute. Signature mirrors Noir.SendCode so the fallback
 -- branch there is a drop-in. Returns the run channel id.
 function GCompute_.SendCode(code, target, identifier, channelId, opts)
+	-- Noir.SendCode normalises this (Noir.RunName), so it's always a usable name.
 	channelId = channelId or Noir.Network.OpenChannel("runCode", target)
-	Noir.Network.EnsureRecord(channelId, {
+	local ch = Noir.Network.EnsureRecord(channelId, {
 		type = "runCode",
 		target = target,
 		opener = LocalPlayer(),
 	})
+
+	-- Same friendly channel label a native run gets (noir_unsubscribe listing).
+	ch.label = identifier
 
 	local runSender = senderFor(target)
 
@@ -143,7 +180,7 @@ function GCompute_.SendCode(code, target, identifier, channelId, opts)
 				return
 			end
 
-			context:CreateExecutionInstance(code, nil,
+			context:CreateExecutionInstance(code, sourceIdFor(identifier),
 				EIO.CaptureOutput + EIO.ExecuteImmediately,
 				function(instance, rc2)
 					-- Reusable context; dispose it once the run settles (or fails).
@@ -159,10 +196,10 @@ function GCompute_.SendCode(code, target, identifier, channelId, opts)
 					-- Output buffers. GCompute's Text event carries (text, color); we
 					-- accumulate segments as an arg list (alternating Color / string). The
 					-- shape (code vs console) is decided from the first chunk -- see header.
-					local hadError = false
 					local codeMode -- nil until the first chunk decides it
 					local codeSegs = {} -- whole-block buffer (code mode)
 					local lineSegs, lineHasText = {}, false -- current line (console mode)
+					local errText = {} -- stderr / compiler stderr, held back for the run reply
 					local complete -- forward declaration (onOutput arms a timer that calls it)
 					local function flushLine()
 						if lineHasText then
@@ -172,8 +209,18 @@ function GCompute_.SendCode(code, target, identifier, channelId, opts)
 					end
 
 					local function onOutput(text, color, isErr)
-						if isErr then hadError = true end
 						text = text or ""
+						if isErr then
+							-- Errors aren't streamed as output. GCompute compiles the chunk
+							-- under this run's Noir name (sourceIdFor), so the error text --
+							-- "<name>:<line>: msg" plus GCompute's stack trace -- goes out as
+							-- the run's failure payload instead, which is where the editor and
+							-- the REPL look for that name and line.
+							if text ~= "" then errText[#errText + 1] = text end
+							timer.Remove(waitTimer)
+							timer.Create(flushTimer, 0.25, 1, complete)
+							return
+						end
 						if codeMode == nil then codeMode = string.sub(text, 1, 2) == "--" end
 						if codeMode then
 							-- Buffer TEXT ONLY (verbatim, embedded newlines and all): drop
@@ -200,9 +247,10 @@ function GCompute_.SendCode(code, target, identifier, channelId, opts)
 					end
 
 					-- Settle the run: emit the buffered code block (or flush the trailing
-					-- console line), mark status, dispose. Status-only -- output already
-					-- streamed/buffered above -- so it can't strand output even though
-					-- GCompute never tells the client the run terminated.
+					-- console line), answer with the buffered error (or success), dispose.
+					-- Non-error output has already been streamed/buffered above, so this
+					-- can't strand output even though GCompute never tells the client the
+					-- run terminated.
 					complete = function()
 						if finished then return end
 						timer.Remove(flushTimer)
@@ -214,7 +262,11 @@ function GCompute_.SendCode(code, target, identifier, channelId, opts)
 						else
 							flushLine()
 						end
-						finish(not hadError, hadError and "" or {""})
+						if #errText > 0 then
+							finish(false, splitLongBrackets(table.concat(errText)))
+						else
+							finish(true, {""})
+						end
 						context:Dispose()
 					end
 

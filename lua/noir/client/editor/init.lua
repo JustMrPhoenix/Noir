@@ -247,11 +247,30 @@ end)
 --     Editor.Show()
 -- end
 concommand.Add("noir_showeditor", function(ply, cmd, args) Editor.Show() end)
-hook.Add("Think", "NoirEditorClose", function(self)
-	if not input.IsKeyDown(KEY_ESCAPE) then return end
+function Editor.CloseEditor()
 	if Noir.Editor.Frame and Noir.Editor.Frame:IsVisible() then
 		Noir.Editor.Frame:Hide()
 		if coh then coh.FinishChat() end
 		gui.HideGameUI()
 	end
+end
+
+-- Escape while the editor is open is consumed here: OnPauseMenuShow fires on the
+-- press *before* the pause menu opens, so returning false suppresses the menu
+-- entirely (no flash). When the editor is closed we return nil, letting Escape
+-- open the pause menu normally.
+hook.Add("OnPauseMenuShow", "NoirEditorClose", function()
+	if not (Noir.Editor.Frame and Noir.Editor.Frame:IsVisible()) then return end
+
+	-- When the Monaco editor is the active surface, let it clear multi-cursors /
+	-- selections first (VS Code style); it calls back via OnEscapeClose to close
+	-- once there's nothing left to clear. Panel tabs (console / SQL) close directly.
+	local monaco = Editor.MonacoPanel
+	if IsValid(monaco) and monaco.Ready and not Editor.Session.IsPanel(Editor.ActiveSession) then
+		monaco:HandleEscape()
+	else
+		Editor.CloseEditor()
+	end
+
+	return false
 end)

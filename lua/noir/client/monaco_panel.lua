@@ -82,6 +82,32 @@ function PANEL:RequestFocus()
 	if self.Ready then self:RunJS("if (window.editor) editor.focus();") end
 end
 
+-- Escape handling: mirror VS Code. If Monaco has anything Escape would normally
+-- clear (multiple cursors, or a non-empty selection), collapse it and stay open.
+-- Otherwise (bare single cursor) ask Lua to close the editor via OnEscapeClose.
+-- The decision runs JS-side so there's no async race on a cached selection count.
+function PANEL:HandleEscape()
+	if not self.Ready then
+		if self.OnEscapeClose then self:OnEscapeClose() end
+		return
+	end
+
+	self:RunJS([[(function(){
+		var ed = window.editor;
+		if (!ed) { gmodinterface.OnEscapeClose(); return; }
+		var sels = ed.getSelections() || [];
+		var clearable = sels.length > 1 || sels.some(function(s){
+			return s.startLineNumber !== s.endLineNumber || s.startColumn !== s.endColumn;
+		});
+		if (clearable) {
+			// setPosition removes secondary cursors and collapses the selection.
+			ed.setPosition(ed.getPosition());
+		} else {
+			gmodinterface.OnEscapeClose();
+		}
+	})();]])
+end
+
 function PANEL:OnSizeChanged(w, h)
 	if not IsValid(self.LanguageCombo) then return end
 	self.LanguageCombo:SetSize(LANGUAGE_COMBO_WIDTH, 20)
@@ -255,6 +281,10 @@ function PANEL:JS_OnReady()
 	if self.OnReady then self:OnReady() end
 end
 
+function PANEL:JS_OnEscapeClose()
+	if self.OnEscapeClose then self:OnEscapeClose() end
+end
+
 function PANEL:JS_OnCode(code)
 	self.Code = code
 	self.LastEdit = CurTime()
@@ -423,6 +453,7 @@ function PANEL:SetupHTML()
 
 	self:AddJSCallback("OnCode")
 	self:AddJSCallback("OnAction")
+	self:AddJSCallback("OnEscapeClose")
 	self:AddJSCallback("OnSessions")
 	self:AddJSCallback("OnSessionSet")
 	self:AddJSCallback("OnLanguages")

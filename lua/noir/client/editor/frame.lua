@@ -296,6 +296,7 @@ function Editor.UI.CreateFrame(preload)
 	monaco:DockMargin(0, 0, -5, -5)
 	monaco:Dock(FILL)
 	Editor.MonacoPanel = monaco
+	monaco.OnEscapeClose = function() Editor.CloseEditor() end
 	monaco.StatusButton:DockMargin(0, 0, 108, 0)
 	monaco.ErrorList:DockMargin(0, 0, 14, 0)
 	monaco:SetCursor("sizenwse")

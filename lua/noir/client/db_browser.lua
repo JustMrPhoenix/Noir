@@ -62,6 +62,13 @@ function PANEL:Refresh()
 		self.PendingSchema = nil
 	end
 
+	-- A remote realm needs Noir on the server (a DB query has no fallback runtime),
+	-- so name the reason in the tree instead of rendering an empty schema.
+	if self:GetRealm() ~= "self" and not Noir.Network.IsAvailable() then
+		self:Populate(nil, "(" .. Noir.Network.NoRemoteError .. ")")
+		return
+	end
+
 	self.PendingSchema = Noir.DB.SendSchema(self:GetRealm(), function(schema)
 		self.PendingSchema = nil
 		if IsValid(self) then self:Populate(schema) end
@@ -70,7 +77,7 @@ end
 
 -- Rebuild the tree from a schema { tables = { {name, columns}, ... } }. DTree has
 -- no reliable clear, so recreate the whole tree each refresh.
-function PANEL:Populate(schema)
+function PANEL:Populate(schema, emptyNote)
 	if IsValid(self.Tree) then self.Tree:Remove() end
 	local tree = vgui.Create("DTree", self)
 	tree:Dock(FILL)
@@ -80,7 +87,7 @@ function PANEL:Populate(schema)
 
 	local tables = (schema or {}).tables or {}
 	if #tables == 0 then
-		tree:AddNode("(no tables)", "icon16/database.png")
+		tree:AddNode(emptyNote or "(no tables)", "icon16/database.png")
 		return
 	end
 

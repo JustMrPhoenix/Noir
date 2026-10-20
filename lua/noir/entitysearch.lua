@@ -159,6 +159,9 @@ Noir.Network.ChannelHandlers["entitySearch"] = {
 -- Noir.Network.IsRequestPending(id) reports whether it's still in flight).
 ----------------------------------------------------------------------
 function EntitySearch.SendRemote(opts, ctx)
+	-- No fallback exists for a server-side entity search, so report the reason and
+	-- return nil rather than opening a channel that can't be sent.
+	if not Noir.Network.CanReach("server", "Entity Search (server)") then return end
 	local payload = util.TableToJSON({
 		mode = opts.mode,
 		classFilter = opts.classFilter,

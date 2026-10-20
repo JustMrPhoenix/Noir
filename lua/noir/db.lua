@@ -143,6 +143,14 @@ if CLIENT then
 			return
 		end
 
+		-- A remote query has no fallback runtime (unlike a code run), so a server
+		-- without Noir simply can't be queried. Answer with a normal error result so
+		-- the SQL REPL renders it like any other failure instead of hanging.
+		if not Noir.Network.IsAvailable() then
+			onResult({ok = false, error = Noir.Network.NoRemoteError, rows = {}, columns = {}, rowCount = 0})
+			return
+		end
+
 		local payload = util.TableToJSON({mode = "query", sql = query})
 		return Noir.Network.Request("dbQuery", target, payload, function(reply)
 			onResult(util.JSONToTable(reply) or {ok = false, error = "no reply from target", rows = {}, columns = {}, rowCount = 0})
@@ -160,6 +168,15 @@ if CLIENT then
 
 		if target == "self" then
 			deliver(DB.GetSchema())
+			return
+		end
+
+		-- Unreachable realm (server without Noir): cache an empty schema so the
+		-- autocomplete prefetch, which fires on every keystroke, doesn't retry the
+		-- request forever. Silent on purpose -- a schema fetch is a background
+		-- nicety; the visible complaint belongs to SendQuery / the DB browser.
+		if not Noir.Network.IsAvailable() then
+			deliver({tables = {}})
 			return
 		end
 

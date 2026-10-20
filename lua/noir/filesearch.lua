@@ -324,6 +324,9 @@ Noir.Network.ChannelHandlers["fileSearch"] = {
 -- the request (channel) id (pass it to FileSearch.SendCancel to abort;
 -- Noir.Network.IsRequestPending(id) reports whether it's still in flight).
 function FileSearch.SendRemote(opts, ctx)
+	-- Grepping the server's files needs Noir there; there's no fallback, so report
+	-- the reason and return nil instead of opening an unsendable channel.
+	if not Noir.Network.CanReach("server", "Find in Files (server)") then return end
 	local payload = util.TableToJSON({
 		query = opts.query,
 		caseInsensitive = opts.caseInsensitive,
