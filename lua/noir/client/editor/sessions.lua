@@ -9,12 +9,13 @@ function Editor.Session.IsPanel(session)
 	return session ~= nil and not Editor.TabTypes.Get(session).caps.monaco
 end
 
-function Editor.Session.AddRecent(path, fileName)
+function Editor.Session.AddRecent(path, fileName, realm)
+	realm = Noir.FileBrowse.IsRemote(realm) and realm or nil
 	for k, v in pairs(Editor.Config.recentFiles) do
-		if v[1] == path and v[2] == fileName then table.remove(Editor.Config.recentFiles, k) end
+		if v[1] == path and v[2] == fileName and v[3] == realm then table.remove(Editor.Config.recentFiles, k) end
 	end
 
-	table.insert(Editor.Config.recentFiles, 1, {path, fileName})
+	table.insert(Editor.Config.recentFiles, 1, {path, fileName, realm})
 	if #Editor.Config.recentFiles > 10 then table.remove(Editor.Config.recentFiles) end
 	Editor.Session.ReloadRecents()
 end
@@ -32,7 +33,9 @@ function Editor.Session.ReloadRecents()
 	end
 
 	for _, v in pairs(Editor.Config.recentFiles) do
-		Noir.Utils.AddMenuOption(Editor.UI.RecentSubmenu, Format("[%s] %s", unpack(v)), function() Editor.OpenFile(unpack(v)) end, "icon16/page.png")
+		local label = Format("[%s] %s", v[1], v[2])
+		if v[3] then label = Noir.FileBrowse.RealmLabel(v[3]) .. " " .. label end
+		Noir.Utils.AddMenuOption(Editor.UI.RecentSubmenu, label, function() Editor.OpenFile(v[1], v[2], v[3]) end, "icon16/page.png")
 	end
 
 	Editor.UI.RecentSubmenu:AddSpacer()
@@ -76,17 +79,17 @@ end
 -- file, so they aren't restored -- same model as "Open Recent".
 function Editor.Session.ReopenClosed()
 	for _, entry in ipairs(Editor.Config.recentFiles) do
-		local path, fileName = entry[1], entry[2]
+		local path, fileName, realm = entry[1], entry[2], entry[3]
 		local alreadyOpen = false
 		for _, v in ipairs(Editor.Sessions) do
-			if v.file and v.file[1] == path and v.file[2] == fileName then
+			if v.file and v.file[1] == path and v.file[2] == fileName and v.realm == realm then
 				alreadyOpen = true
 				break
 			end
 		end
 
 		if not alreadyOpen then
-			Editor.OpenFile(path, fileName)
+			Editor.OpenFile(path, fileName, realm)
 			return
 		end
 	end
@@ -105,7 +108,7 @@ function Editor.Session.Close(sessionName, nextActive, noSave)
 	end
 
 	-- Closing counts as an interaction, so recents reflect close order.
-	if session and session.file then Editor.Session.AddRecent(unpack(session.file)) end
+	if session and session.file then Editor.Session.AddRecent(session.file[1], session.file[2], session.realm) end
 	local idx = table.KeyFromValue(Editor.Sessions, session)
 	if #Editor.Sessions == 1 then nextActive = Editor.Session.Create().name end
 	session.TabPanel:Remove()
@@ -139,7 +142,7 @@ function Editor.Session.Rename(sessionName, newName)
 	Editor.SessionsByName[sessionName] = nil
 	Editor.SessionsByName[newName] = session
 	if session.TabPanel then
-		session.TabPanel:SetTooltip(session.file and Format("[%s] %s", unpack(session.file)) or session.name)
+		session.TabPanel:SetTooltip(Editor.Session.Tooltip(session))
 		session.TabPanel.label:SetText(newName)
 	end
 
@@ -208,14 +211,28 @@ function Editor.Session.GetEntClass(session)
 end
 
 function Editor.Session.IconFor(session)
+	-- An external change outranks the file-type icon: it's a state the tab needs to
+	-- advertise, and the modified dot lives on the close button rather than here.
+	if session.DiskDeleted then return "icon16/page_delete.png" end
+	if session.DiskConflict then return "icon16/page_error.png" end
 	return Editor.TabTypes.Get(session).Icon(session)
+end
+
+function Editor.Session.Tooltip(session)
+	local base = session.file and Format("[%s] %s", unpack(session.file)) or session.name
+	if session.file and Noir.FileBrowse.IsRemote(session.realm) then
+		base = Noir.FileBrowse.RealmLabel(session.realm) .. " " .. base
+	end
+	if session.DiskDeleted then return base .. "\nDeleted on disk" end
+	if session.DiskConflict then return base .. "\nChanged on disk since this tab was last saved" end
+	return base
 end
 
 function Editor.Session.Update(sessionName)
 	local session = Editor.SessionsByName[sessionName]
 	-- Re-reading the file here breaks when switching tabs fast.
 	if IsValid(session.TabPanel) then
-		session.TabPanel:SetTooltip(session.file and Format("[%s] %s", unpack(session.file)) or session.name)
+		session.TabPanel:SetTooltip(Editor.Session.Tooltip(session))
 		session.TabPanel.label:SetText(sessionName)
 		session.TabPanel.image:SetImage(Editor.Session.IconFor(session))
 	end
@@ -258,24 +275,72 @@ end
 
 -- Tries the bare filename, then "[path] name", then the full resolved path. `exclude`
 -- is a session allowed to keep its own name, for SaveAs re-saving the same tab.
-function Editor.Session.UniqueName(path, name, fileName, exclude)
+function Editor.Session.UniqueName(path, name, fileName, exclude, realm)
 	local function taken(n)
 		local existing = Editor.SessionsByName[n]
 		return existing ~= nil and existing ~= exclude
 	end
 
-	if taken(name) then name = Format("[%s] %s", path, name) end
-	if taken(name) then name = Noir.Utils.GetFilePath(path, fileName) end
+	-- A remote tab is prefixed up front rather than on collision: the realm is the
+	-- thing you most need to see before hitting Ctrl+S.
+	local prefix = Noir.FileBrowse.IsRemote(realm) and (Noir.FileBrowse.RealmLabel(realm) .. ": ") or ""
+	name = prefix .. name
+	if taken(name) then name = prefix .. Format("[%s] %s", path, name) end
+	if taken(name) then name = prefix .. Noir.Utils.GetFilePath(path, fileName) end
 	return name
 end
 
-function Editor.OpenFile(path, fileName)
+-- Builds the tab once the contents are in hand, whichever realm they came from.
+-- `stamp` is the {time, size} the contents were read at, so the conflict check has a
+-- baseline without a second round trip.
+function Editor.Session.OpenContent(path, fileName, realm, code, stamp)
+	local name = Editor.Session.UniqueName(path, string.GetFileFromFilename(fileName), fileName, nil, realm)
+	Editor.Session.AddRecent(path, fileName, realm)
+	Noir.Debug("OpenContent", path, fileName, realm, name)
+	local session = Editor.Session.Create(name, code or "", {path, fileName}, {
+		language = Editor.Session.GetLanguage(fileName),
+		realm = Noir.FileBrowse.IsRemote(realm) and realm or nil
+	})
+
+	if not session then return nil end
+	if stamp then
+		session.DiskStamp = {time = stamp.time or 0, size = stamp.size or #(code or "")}
+	else
+		Editor.Watch.Stamp(session)
+	end
+
+	return session
+end
+
+-- A remote open is asynchronous, so the return value is only the session for a local
+-- file. `onOpen(session)` is the realm-agnostic way to act on the opened tab, and
+-- fires for an already-open one too.
+function Editor.OpenFile(path, fileName, realm, onOpen)
+	realm = realm or "self"
 	path, fileName = Noir.Utils.FixFilePath(path, fileName)
 	for _, v in pairs(Editor.Sessions) do
-		if v.file and v.file[1] == path and v.file[2] == fileName then
+		if v.file and v.file[1] == path and v.file[2] == fileName and (v.realm or "self") == realm then
 			Editor.Tab.SetActive(v.name)
-			return
+			if onOpen then onOpen(v) end
+			return v
 		end
+	end
+
+	if Noir.FileBrowse.IsRemote(realm) then
+		Noir.FileBrowse.Read(realm, path, fileName, function(result)
+			if not result.ok then
+				Noir.Error("Cant open ", Color(0, 200, 0), Noir.Utils.GetFilePath(path, fileName),
+					color_white, " on the ", Noir.FileBrowse.RealmLabel(realm), ": ", tostring(result.error), "\n")
+				return
+			end
+
+			-- Monaco's CreateSession sets the new session active by itself, which comes
+			-- back as OnSessionSet, so there is no SetActive to do here.
+			local session = Editor.Session.OpenContent(path, fileName, realm, result.content, result)
+			if session and onOpen then onOpen(session) end
+		end)
+
+		return
 	end
 
 	local f = file.Open(fileName, "rb", path)
@@ -286,13 +351,9 @@ function Editor.OpenFile(path, fileName)
 
 	local code = f:Read(f:Size())
 	f:Close()
-	local name = Editor.Session.UniqueName(path, string.GetFileFromFilename(fileName), fileName)
-	Editor.Session.AddRecent(path, fileName)
-	local lang = Editor.Session.GetLanguage(fileName)
-	Noir.Debug("OpenFile", path, fileName, name)
-	return Editor.Session.Create(name, code or "", {path, fileName}, {
-		language = lang
-	})
+	local session = Editor.Session.OpenContent(path, fileName, "self", code or "")
+	if session and onOpen then onOpen(session) end
+	return session
 end
 
 -- Opens the referenced file and jumps to the requested line, returning true if the URL
@@ -346,8 +407,11 @@ function Editor.Session.SaveAs(sessionName, callback)
 		Noir.Debug("SaveAs", fullname, session)
 		file.Write(fullname, session.code)
 		session.file = {"DATA", fullname}
+		-- Save As always writes locally, so the tab stops being a remote one.
+		session.realm = nil
 		session.SavedCode = session.code
 		session.Modified = false
+		Editor.Watch.Stamp(session)
 		local name = Editor.Session.UniqueName("DATA", string.GetFileFromFilename(fullname), fullname, session)
 		Editor.Session.Rename(session.name, name)
 		Editor.Session.Update(name)
@@ -366,10 +430,19 @@ function Editor.Session.Save(sessionName, callback)
 
 	if not session then return end
 	if Editor.Session.IsPanel(session) then return end
+	if session.file and Noir.FileBrowse.IsRemote(session.realm) then
+		Editor.Watch.SaveRemote(session, callback)
+		return
+	end
+
 	if session.file and session.file[1] == "DATA" then
+		-- Somebody else wrote the file since this tab last read it; the user decides
+		-- whether this save wins.
+		if Editor.Watch.GuardSave(session, function() Editor.Session.Save(session.name, callback) end, callback) then return end
 		file.Write(session.file[2], session.code)
 		session.SavedCode = session.code
 		session.Modified = false
+		Editor.Watch.Stamp(session)
 		Editor.Session.Update(session.name)
 		if callback then callback(true, sessionName, session.file[2]) end
 	else

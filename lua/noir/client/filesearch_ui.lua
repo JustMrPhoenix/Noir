@@ -360,17 +360,14 @@ end
 
 function PANEL:OpenResult(result)
 	if not result then return end
-	if result.realm ~= "local" then
-		Noir.Msg("Opening server-side results is not implemented yet\n")
-		return
-	end
-
 	if not Noir.Editor or not Noir.Editor.IsReady then return end
 	Noir.Editor.Show()
-	Noir.Editor.OpenFile(result.pathID, result.fileName)
-	-- OpenFile is synchronous and RunJS is FIFO, so the goto queues after the session
-	-- swap and lands on the right model.
-	Noir.Editor.MonacoPanel:GotoLine(result.line)
+	-- A server hit opens the server's copy over Noir.FileBrowse; the jump rides the
+	-- open callback because that read is a round trip away, unlike a local one.
+	local realm = result.realm == "local" and "self" or "server"
+	Noir.Editor.OpenFile(result.pathID, result.fileName, realm, function()
+		Noir.Editor.MonacoPanel:GotoLine(result.line)
+	end)
 end
 
 function PANEL:RefreshSearchesList()

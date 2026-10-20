@@ -322,7 +322,7 @@ function PANEL:SetCode(code, keepViewState)
 end
 
 function PANEL:SetSessionCode(sessionName, code)
-	self:RunJS([[gmodinterface.SetSessionCode("%s", "%s")]], sessionName:JavascriptSafe(), code)
+	self:RunJS([[gmodinterface.SetSessionCode("%s", "%s")]], sessionName:JavascriptSafe(), code:JavascriptSafe())
 end
 
 function PANEL:AddSnippet(name, code)

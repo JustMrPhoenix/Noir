@@ -78,7 +78,7 @@ function Editor.Tab.Add(session)
 	local pnl = vgui.Create("DPanel")
 	pnl:SetSkin("Noir")
 	pnl:SetSize(135, 36)
-	pnl:SetTooltip(session.file and Noir.Utils.GetFilePath(unpack(session.file)) or session.name)
+	pnl:SetTooltip(Editor.Session.Tooltip(session))
 	pnl.Session = session
 	session.TabPanel = pnl
 	table.insert(Editor.Tab.Panels, pnl)
@@ -165,7 +165,8 @@ function Editor.Tab.Add(session)
 				Editor.Tab.Menu.entTypeParent:SetDisabled(not caps.entType)
 				Editor.Tab.Menu.entTypeParent:SetText("Entity Type: " .. (Editor.Session.GetEntType(session) or "None"))
 			end
-			if session.file and caps.file then
+			-- Autorun reads the file off this client's disk, so a remote tab can't be one.
+			if session.file and caps.file and not Noir.FileBrowse.IsRemote(session.realm) then
 				Editor.Tab.Menu.autorunOption:SetDisabled(false)
 				local isAutorun = Noir.Autorun.IsAutorun(session.file[1], session.file[2])
 				Editor.Tab.Menu.autorunOption:SetText(isAutorun and "Remove from Autorun" or "Add to Autorun")

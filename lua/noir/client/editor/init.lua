@@ -121,6 +121,9 @@ end
 function Editor.Show()
 	if coh then coh.StartChat() end
 	if IsValid(Editor.Frame) then
+		-- Files may well have moved while the editor was closed; don't make the user
+		-- wait out a poll interval to find out.
+		Editor.Watch.Poll()
 		Editor.Sidebar.EnsureActiveView()
 		Editor.Frame:Show()
 		Editor.Frame:MakePopup()
@@ -178,6 +181,32 @@ function Editor.RegisterDashboard()
 			}
 		},
 		{
+			key = "saveDefaultFolder",
+			type = "string",
+			label = "Default save folder",
+			description = "Folder the Save As dialog opens in, relative to garrysmod/data (for example \"noir/scripts\"). Leave empty to reopen wherever you last saved. Only the data folder is writable, so this is always inside it.",
+			category = "Files",
+			default = ""
+		},
+		{
+			key = "watchFileChanges",
+			type = "bool",
+			label = "Detect external file changes",
+			description = "Poll open files for edits made outside the editor. An untouched tab reloads itself; a tab with unsaved edits is flagged and asks before overwriting the newer file on save.",
+			category = "Files",
+			default = true
+		},
+		{
+			key = "watchInterval",
+			type = "number",
+			label = "Check interval (seconds)",
+			description = "How often open files are checked for external changes.",
+			category = "Files",
+			default = 2,
+			min = 1,
+			max = 60
+		},
+		{
 			key = "replHistoryPersist",
 			type = "bool",
 			label = "Remember REPL history",
@@ -204,6 +233,10 @@ function Editor.RegisterDashboard()
 	Noir.Dashboard.OnChange("Editor", "sidebarFollowFile", refresh)
 	Noir.Dashboard.OnChange("Editor", "sidebarDefaultPath", refresh)
 	Noir.Dashboard.OnChange("Editor", "replHistoryLimit", function() Editor.Storage.TrimReplHistory() end)
+	Noir.Dashboard.OnChange("Editor", "watchInterval", function() Editor.Watch.Restart() end)
+	-- The watcher's own load-time Restart ran before the dashboard existed, so it is
+	-- still on the default interval.
+	Editor.Watch.Restart()
 	Editor.DashboardRegistered = true
 end
 

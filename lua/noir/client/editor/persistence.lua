@@ -76,7 +76,8 @@ end
 
 -- Live VGUI panels and run channels, stripped from the saved copy below. Each tab
 -- type rebuilds them on restore.
-local TRANSIENT_SESSION_FIELDS = {"TabPanel", "ReplPanel", "DBPanel", "runChannels"}
+-- DiskStamp and friends are re-derived from the file by Editor.Watch on load.
+local TRANSIENT_SESSION_FIELDS = {"TabPanel", "ReplPanel", "DBPanel", "runChannels", "DiskStamp", "DiskConflict", "DiskDeleted"}
 
 function Editor.Storage.SaveJS(jsSessionsData)
 	local sessions = table.Copy(Editor.Sessions)
@@ -91,13 +92,21 @@ function Editor.Storage.SaveJS(jsSessionsData)
 			table.Merge(session, v)
 			table.Merge(Editor.SessionsByName[v.name], v)
 			session.SavedCode = nil
-			if session.file and not session.Modified then session.code = nil end
+			-- Dropped only when the file can be re-read locally on restore; a remote
+			-- tab's contents exist nowhere on this machine.
+			if session.file and not session.Modified and not Noir.FileBrowse.IsRemote(session.realm) then session.code = nil end
 		end
 	end
 
 	for _, v in pairs(sessions) do
 		for _, field in ipairs(TRANSIENT_SESSION_FIELDS) do
 			v[field] = nil
+		end
+
+		-- A Player realm is an entity and can't be serialised; that tab comes back as a
+		-- plain scratch buffer rather than one silently pointed at a local path.
+		if v.realm ~= nil and not isstring(v.realm) then
+			v.realm, v.file = nil, nil
 		end
 	end
 
@@ -125,6 +134,9 @@ function Editor.Storage.LoadConfig()
 			editorPosition = {math.floor((ScrW() - defaultW) / 2), math.floor((ScrH() - defaultH) / 2)},
 			editorSize = {defaultW, defaultH},
 			activeSession = "Welcome",
+			sidebarRoot = "auto",
+			sidebarRealm = "self",
+			sidebarExpanded = {},
 			sidebarVisible = true,
 			sidebarWidth = 320,
 			activeSidebarView = "explorer"
@@ -202,10 +214,15 @@ function Editor.Storage.LoadSessions()
 	Editor.SessionsByName = {}
 	for _, v in pairs(Editor.Sessions) do
 		Editor.SessionsByName[v.name] = v
-		if v.file then
+		if v.file and Noir.FileBrowse.IsRemote(v.realm) then
+			-- Nothing to verify locally: the persisted copy stands until the tab is
+			-- saved, which stats the remote first.
+			v.SavedCode = v.Modified and v.SavedCode or v.code
+		elseif v.file then
 			if file.Exists(v.file[2], v.file[1]) then
 				v.SavedCode = file.Read(v.file[2], v.file[1])
 				if not v.Modified then v.code = v.SavedCode end
+				Editor.Watch.Stamp(v)
 			else
 				v.file = nil
 				v.code = "-- File does not exists anymore :c"

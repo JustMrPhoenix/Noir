@@ -169,10 +169,40 @@ function Editor.Sidebar.Toggle()
 	Editor.Frame:InvalidateLayout()
 end
 
+-- Two independent selectors: which filesystem (the realm bar along the bottom) and
+-- which root within it (the dropdown at the top). "auto" defers to the dashboard's
+-- follow-active-file / default-root settings; anything else pins the root.
+Editor.Sidebar.Roots = {
+	{label = "Auto (follow active file)", value = "auto"},
+	{label = "data/ (DATA)", value = "DATA"},
+	{label = "lua/ (LUA)", value = "LUA"},
+	{label = "Game + mounted (GAME)", value = "GAME"},
+	{label = "garrysmod/ only (MOD)", value = "MOD"},
+	{label = "Workshop addons (WORKSHOP)", value = "WORKSHOP"},
+	{label = "Third party (THIRDPARTY)", value = "THIRDPARTY"},
+	{label = "download/ (DOWNLOAD)", value = "DOWNLOAD"}
+}
+
+-- The server's filesystem is read through Noir.FileBrowse, which is superadmin-gated
+-- and needs Noir running on the server.
+Editor.Sidebar.Realms = {
+	{label = "Local files", value = "self"},
+	{label = "Server files", value = "server"}
+}
+
+function Editor.Sidebar.GetRealm()
+	return (Editor.Config and Editor.Config.sidebarRealm) or "self"
+end
+
 -- Paths are already normalised by Utils.FixFilePath when opened, so a session's stored
 -- path maps straight onto a root. With no file, or with following disabled, fall back
--- to the configurable default root.
-function Editor.Sidebar.GetRootPath(session)
+-- to the configurable default root. Returns realm, path.
+function Editor.Sidebar.GetRoot(session)
+	-- The realm bar is authoritative, so "auto" only ever decides the root -- and it
+	-- can only follow a file that actually lives on the selected realm.
+	local realm = Editor.Sidebar.GetRealm()
+	local pinned = Editor.Config and Editor.Config.sidebarRoot
+	if pinned and pinned ~= "auto" then return realm, pinned end
 	local follow, default = true, "DATA"
 	if Noir.Dashboard then
 		local configured = Noir.Dashboard.Get("Editor", "sidebarFollowFile")
@@ -180,46 +210,170 @@ function Editor.Sidebar.GetRootPath(session)
 		default = Noir.Dashboard.Get("Editor", "sidebarDefaultPath") or default
 	end
 
-	if follow and session and session.file and session.file[1] then return session.file[1] end
-	return default
+	if follow and session and session.file and session.file[1] and (session.realm or "self") == realm then
+		return realm, session.file[1]
+	end
+
+	return realm, default
 end
 
--- The scroll itself happens in tree.Think, once layout has settled.
-function Editor.Sidebar.RevealFile(folder, fileName)
-	local node = Editor.Sidebar.Root
-	if not IsValid(node) then return end
-	node:FilePopulate(false, false)
-	node:SetExpanded(true)
-	if folder and folder ~= "" then
-		for _, part in ipairs(string.Split(folder, "/")) do
-			local found
-			for _, child in ipairs(node.ChildNodes and node.ChildNodes:GetChildren() or {}) do
-				if child:GetText() == part then
-					found = child
-					break
-				end
-			end
+function Editor.Sidebar.RootLabel(realm, path)
+	if not Noir.FileBrowse.IsRemote(realm) then return path end
+	return Format("%s: %s", Noir.FileBrowse.RealmLabel(realm), path)
+end
 
-			if not IsValid(found) then return end
-			found:FilePopulate(false, false)
-			found:SetExpanded(true)
-			node = found
+function Editor.Sidebar.SetRootPath(value)
+	Editor.Config.sidebarRoot = value
+	Editor.Storage.SaveConfig()
+	Editor.Sidebar.NavigateToActive(true)
+end
+
+function Editor.Sidebar.SetRealm(value)
+	if Editor.Sidebar.GetRealm() == value then return end
+	Editor.Config.sidebarRealm = value
+	Editor.Storage.SaveConfig()
+	Editor.Sidebar.NavigateToActive(true)
+end
+
+-- On "auto" the dropdown names the root it resolved to, so the label still answers
+-- "what am I looking at".
+function Editor.Sidebar.UpdateRootCombo()
+	local combo = Editor.Sidebar.RootCombo
+	if IsValid(Editor.Sidebar.RealmCombo) then
+		for _, realm in ipairs(Editor.Sidebar.Realms) do
+			if realm.value == Editor.Sidebar.GetRealm() then Editor.Sidebar.RealmCombo:SetValue(realm.label) end
 		end
 	end
 
-	local target = node
-	if fileName and fileName ~= "" then
-		local baseName = string.GetFileFromFilename(fileName)
-		for _, child in ipairs(node.ChildNodes and node.ChildNodes:GetChildren() or {}) do
-			if child:GetText() == baseName then
+	if not IsValid(combo) then return end
+	local pinned = (Editor.Config and Editor.Config.sidebarRoot) or "auto"
+	if pinned == "auto" then
+		local _, path = Editor.Sidebar.GetRoot(Editor.ActiveSession)
+		combo:SetValue(Format("Auto (%s)", Editor.Sidebar.Path or path))
+		return
+	end
+
+	for _, root in ipairs(Editor.Sidebar.Roots) do
+		if root.value == pinned then
+			combo:SetValue(root.label)
+			return
+		end
+	end
+
+	combo:SetValue(pinned)
+end
+
+-- Expanded folders are remembered per root AND realm, so switching between them (or
+-- restarting) brings each tree back the way it was left rather than collapsed.
+Editor.Sidebar.MaxStoredRoots = 10
+Editor.Sidebar.MaxStoredFolders = 120
+function Editor.Sidebar.StateKey(realm, path)
+	return Format("%s|%s", realm or Editor.Sidebar.Realm or "self", path or Editor.Sidebar.Path or "DATA")
+end
+
+function Editor.Sidebar.ExpandedFolders(key)
+	if not Editor.Config then return {}, "" end
+	Editor.Config.sidebarExpanded = Editor.Config.sidebarExpanded or {}
+	key = key or Editor.Sidebar.StateKey()
+	local list = Editor.Config.sidebarExpanded[key]
+	if not istable(list) then
+		list = {}
+		Editor.Config.sidebarExpanded[key] = list
+	end
+
+	return list, key
+end
+
+-- Called from the tree's OnFolderExpanded. The root node (folder "") is always open
+-- and isn't worth storing.
+function Editor.Sidebar.NoteExpanded(folder, expanded)
+	if Editor.Sidebar.RestoringTree then return end
+	folder = string.Trim(folder or "", "/")
+	if folder == "" then return end
+	local list, key = Editor.Sidebar.ExpandedFolders()
+	if key == "" then return end
+	local at = table.KeyFromValue(list, folder)
+	if expanded then
+		if at then return end
+		table.insert(list, folder)
+		-- Oldest first, so trimming drops the least recently opened.
+		while #list > Editor.Sidebar.MaxStoredFolders do table.remove(list, 1) end
+	else
+		if not at then return end
+		table.remove(list, at)
+		-- A collapsed parent implies its children are no longer visible either.
+		for i = #list, 1, -1 do
+			if string.StartWith(list[i], folder .. "/") then table.remove(list, i) end
+		end
+
+		if #list == 0 then Editor.Config.sidebarExpanded[key] = nil end
+	end
+
+	Editor.Sidebar.TrimStoredRoots()
+	Editor.Storage.SaveConfig()
+end
+
+-- Keeps config.json from accumulating an entry for every root ever visited. There is
+-- no access time to sort on, so the extras it drops are arbitrary -- only the root
+-- currently on screen is protected.
+function Editor.Sidebar.TrimStoredRoots()
+	local stored = Editor.Config and Editor.Config.sidebarExpanded
+	if not istable(stored) then return end
+	local keys = {}
+	for k in pairs(stored) do keys[#keys + 1] = k end
+	if #keys <= Editor.Sidebar.MaxStoredRoots then return end
+	table.sort(keys)
+	local current = Editor.Sidebar.StateKey()
+	for i = 1, #keys - Editor.Sidebar.MaxStoredRoots do
+		if keys[i] ~= current then stored[keys[i]] = nil end
+	end
+end
+
+-- Re-opens the remembered folders after a root is (re)built. Each Expand walks from
+-- the root and populates lazily, so shallow paths are already done by the time their
+-- children are asked for; the guard stops the re-expansion from being recorded as
+-- fresh user input.
+function Editor.Sidebar.RestoreTreeState()
+	local root = Editor.Sidebar.Root
+	if not IsValid(root) then return end
+	local list = Editor.Sidebar.ExpandedFolders()
+	if #list == 0 then return end
+	local token = Editor.Sidebar.RestoreToken or 0
+	for _, folder in ipairs(list) do
+		Noir.FileTree.Expand(root, folder, function(node, partial)
+			if token ~= (Editor.Sidebar.RestoreToken or 0) then return end
+			-- The folder is gone from disk; stop remembering it.
+			if partial then Editor.Sidebar.NoteExpanded(folder, false) return end
+			if not IsValid(node) then return end
+			Editor.Sidebar.RestoringTree = true
+			node:SetExpanded(true, true)
+			Editor.Sidebar.RestoringTree = false
+		end)
+	end
+end
+
+-- Folders populate over several frames, so this walks down asynchronously; the scroll
+-- itself then happens in tree.Think, once layout has settled. The token guards against
+-- a newer reveal (or a root change) landing while this one is still descending.
+function Editor.Sidebar.RevealFile(folder, fileName)
+	local root = Editor.Sidebar.Root
+	if not IsValid(root) then return end
+	Editor.Sidebar.RevealToken = (Editor.Sidebar.RevealToken or 0) + 1
+	local token = Editor.Sidebar.RevealToken
+	Noir.FileTree.Expand(root, folder, function(node)
+		if token ~= Editor.Sidebar.RevealToken then return end
+		if not IsValid(node) or not IsValid(Editor.Sidebar.Tree) then return end
+		local target = node
+		if fileName and fileName ~= "" then
+			local child = Noir.FileTree.FindChild(node, string.GetFileFromFilename(fileName))
+			if IsValid(child) then
 				target = child
 				Editor.Sidebar.Tree:SetSelectedItem(child)
-				break
 			end
 		end
-	end
 
-	Editor.Sidebar.Tree.PendingScroll = target
+		Editor.Sidebar.Tree.PendingScroll = target
+	end)
 end
 
 function Editor.Sidebar.Collapse()
@@ -234,6 +388,12 @@ function Editor.Sidebar.Collapse()
 
 	collapse(root)
 	root:SetExpanded(true)
+	local _, key = Editor.Sidebar.ExpandedFolders()
+	if key ~= "" then
+		Editor.Config.sidebarExpanded[key] = nil
+		Editor.Storage.SaveConfig()
+	end
+
 	if IsValid(Editor.Sidebar.Tree.VBar) then Editor.Sidebar.Tree.VBar:SetScroll(0) end
 end
 
@@ -241,26 +401,32 @@ function Editor.Sidebar.NavigateToActive(force)
 	if not IsValid(Editor.Sidebar.Tree) then return end
 	if not Editor.Sidebar.Panel:IsVisible() and not force then return end
 	local session = Editor.ActiveSession
-	local path = Editor.Sidebar.GetRootPath(session)
+	local realm, path = Editor.Sidebar.GetRoot(session)
 	local folder, fileName = "", nil
-	if session and session.file and session.file[1] == path then
+	if session and session.file and session.file[1] == path and (session.realm or "self") == realm then
 		fileName = session.file[2]
 		folder = string.Trim(string.GetPathFromFilename(fileName) or "", "/")
 	end
 
 	-- Only on a root change, so switching between files in the same root preserves the
 	-- user's manually expanded folders.
-	if force or Editor.Sidebar.Path ~= path or not IsValid(Editor.Sidebar.Root) then
-		Editor.Sidebar.Path = path
-		local tree = Editor.Sidebar.Tree
-		tree:Clear()
-		local root = tree:AddNode(path)
-		root:MakeFolder("", path, true)
-		root:SetExpanded(true)
-		Editor.Sidebar.Root = root
-		if IsValid(Editor.Sidebar.HeaderLabel) then Editor.Sidebar.HeaderLabel:SetText(path) end
+	if force or Editor.Sidebar.Path ~= path or Editor.Sidebar.Realm ~= realm or not IsValid(Editor.Sidebar.Root) then
+		local label = Editor.Sidebar.RootLabel(realm, path)
+		Editor.Sidebar.Path, Editor.Sidebar.Realm = path, realm
+		Editor.Sidebar.Root = Noir.FileTree.SetRoot(Editor.Sidebar.Tree, {
+			pathID = path,
+			folder = "",
+			label = label,
+			realm = realm
+		})
+
+		if IsValid(Editor.Sidebar.HeaderLabel) then Editor.Sidebar.HeaderLabel:SetText(label) end
+		-- Invalidates any restore still walking the tree we just threw away.
+		Editor.Sidebar.RestoreToken = (Editor.Sidebar.RestoreToken or 0) + 1
+		Editor.Sidebar.RestoreTreeState()
 	end
 
+	Editor.Sidebar.UpdateRootCombo()
 	Editor.Sidebar.Folder = folder
 	Editor.Sidebar.RevealFile(folder, fileName)
 end
@@ -270,7 +436,7 @@ Editor.Sidebar.RegisterView("explorer", {
 	icon = "icon16/folder_explore.png",
 	tooltip = "Explorer",
 	-- The sidebar stays a lean tree; the full browser is the pop-out.
-	popout = function() Noir.FileBrowser.Open() end,
+	popout = function() Noir.FileBrowser.Open(false, Editor.Sidebar.Realm) end,
 	actions = {
 		{
 			icon = "icon16/arrow_refresh.png",
@@ -285,10 +451,44 @@ Editor.Sidebar.RegisterView("explorer", {
 	},
 	onShow = function() Editor.Sidebar.NavigateToActive() end,
 	build = function(container)
-		local tree = container:Add("DTree")
+		local panel = container:Add("DPanel")
+		panel:SetPaintBackground(false)
+		local rootCombo = Noir.Utils.MakeCombo(panel, Editor.Sidebar.Roots, (Editor.Config and Editor.Config.sidebarRoot) or "auto")
+		rootCombo:Dock(TOP)
+		rootCombo:DockMargin(4, 4, 4, 4)
+		rootCombo:SetTall(20)
+		rootCombo:SetSortItems(false)
+		rootCombo:SetTextColor(Color(200, 200, 200))
+		rootCombo.OnSelect = function(_, _, _, value)
+			rootCombo.NoirValue = value
+			Editor.Sidebar.SetRootPath(value)
+		end
+
+		Editor.Sidebar.RootCombo = rootCombo
+		-- Docked before the tree claims FILL. A persistent bar rather than an entry in
+		-- the root list: the realm is a mode you stay in, not a place you navigate to.
+		local realmCombo = Noir.Utils.MakeCombo(panel, Editor.Sidebar.Realms, Editor.Sidebar.GetRealm())
+		realmCombo:Dock(BOTTOM)
+		realmCombo:DockMargin(4, 2, 4, 4)
+		realmCombo:SetTall(20)
+		realmCombo:SetSortItems(false)
+		realmCombo:SetTextColor(Color(200, 200, 200))
+		realmCombo:SetTooltip("Browse this client's files, or the server's (needs Noir on the server, superadmin only)")
+		realmCombo.OnSelect = function(_, _, _, value)
+			realmCombo.NoirValue = value
+			Editor.Sidebar.SetRealm(value)
+		end
+
+		Editor.Sidebar.RealmCombo = realmCombo
+		Editor.Sidebar.UpdateRootCombo()
+		local tree = panel:Add("DTree")
 		tree:Dock(FILL)
 		tree:SetPaintBackground(false)
 		Editor.Sidebar.Tree = tree
+		tree.OnFolderExpanded = function(node, expanded)
+			Editor.Sidebar.NoteExpanded(node:GetFolder(), expanded)
+		end
+
 		-- Deferred to Think: node positions are only valid after the layout pass that
 		-- follows the frame in which the parent folders were expanded.
 		tree.Think = function(self)
@@ -303,7 +503,7 @@ Editor.Sidebar.RegisterView("explorer", {
 		tree.DoClick = function(_, node)
 			local fileName = node.GetFileName and node:GetFileName()
 			if fileName and fileName ~= "" then
-				Editor.OpenFile(Editor.Sidebar.Path, fileName)
+				Editor.OpenFile(Editor.Sidebar.Path, fileName, Editor.Sidebar.Realm)
 				return
 			end
 		end
@@ -313,13 +513,13 @@ Editor.Sidebar.RegisterView("explorer", {
 			if not fileName or fileName == "" then return end
 			local menu = DermaMenu()
 			menu:SetSkin("Noir")
-			Noir.Utils.AddMenuOption(menu, "Open", function() Editor.OpenFile(Editor.Sidebar.Path, fileName) end, "icon16/page.png")
+			Noir.Utils.AddMenuOption(menu, "Open", function() Editor.OpenFile(Editor.Sidebar.Path, fileName, Editor.Sidebar.Realm) end, "icon16/page.png")
 			Noir.Utils.AddMenuOption(menu, "Copy Path", function()
 				SetClipboardText(Noir.Utils.GetFilePath(Editor.Sidebar.Path, fileName))
 			end, "icon16/page_white_copy.png")
 			menu:Open()
 		end
 
-		return tree
+		return panel
 	end
 })
