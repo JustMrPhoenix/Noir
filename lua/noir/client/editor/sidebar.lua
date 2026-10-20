@@ -109,8 +109,9 @@ end
 function Editor.Sidebar.ActivateView(id, initial)
 	local def = Editor.Sidebar.Views[id]
 	if not def then return end
-	-- Clicking the already-active icon collapses the sidebar, as VS Code does.
-	if not initial and Editor.Sidebar.ActiveView == id and Editor.Config.sidebarVisible then
+	-- Clicking the already-active icon collapses the sidebar, as VS Code does -- unless
+	-- its panel is gone (a reload drops it), in which case the click should rebuild.
+	if not initial and Editor.Sidebar.ActiveView == id and Editor.Config.sidebarVisible and IsValid(def.panel) then
 		Editor.Sidebar.Toggle()
 		return
 	end
@@ -139,6 +140,17 @@ function Editor.Sidebar.ActivateView(id, initial)
 
 	Editor.Storage.SaveConfig()
 	if def.onShow and Editor.Config.sidebarVisible then def.onShow(def.panel) end
+end
+
+-- A reload drops the active view's panel (RegisterView removes the stale one) while the
+-- frame itself survives hidden, and the initial build only runs during frame
+-- construction -- so reopening the editor would show an empty sidebar. Editor.Show
+-- calls this to close that gap.
+function Editor.Sidebar.EnsureActiveView()
+	local id = Editor.Sidebar.ActiveView or Editor.Config.activeSidebarView
+	local def = id and Editor.Sidebar.Views[id]
+	if not def or IsValid(def.panel) then return end
+	Editor.Sidebar.ActivateView(id, true)
 end
 
 function Editor.Sidebar.Toggle()

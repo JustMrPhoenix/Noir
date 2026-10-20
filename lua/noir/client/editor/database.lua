@@ -12,16 +12,28 @@ local SQLREPL = {}
 SQLREPL.Base = "NoirReplPanel"
 
 function SQLREPL:Init()
-	self.BaseClass.Init(self)
+	-- No BaseClass.Init call: vgui.Create builds the base panel first and runs its Init
+	-- itself, so calling it again would leave a second DHTML, status bar and target
+	-- combobox behind. That pass resolved methods against the base, though, so the
+	-- callback our SetupHTML override adds has to be registered here.
+	self:AddJSCallback("OnAutocompleteRequest")
 	self.SingleRealm = true -- FillMenu drops clients/shared: a query hits one DB
 	if IsValid(self.LanguageCombo) then self.LanguageCombo:SetVisible(false) end
 
-	-- SwitchLanguage from the default glua resets output/history/autocomplete and
-	-- swaps the prompt to "sql>".
+	-- Claimed before anything can run, not switched into later. Going through
+	-- SwitchLanguage would prompt ("Switching language clears this console") as soon as
+	-- the tab had echoed a query, because JS_OnReady flushes buffered output before it
+	-- fires OnReady -- and accepting the prompt would then Reset() that output away.
+	self.Language = "sql"
+
+	-- The frontend half of the same thing, once the page can receive it. JS_OnReady has
+	-- already loaded the Lua autocomplete state by this point, so it's reset here.
 	local function applySQL()
 		if not IsValid(self) then return end
-		self:SwitchLanguage("sql")
+		self:RunJS("replinterface.SetLanguage(%q)", "sql")
+		self:RunJS("replinterface.ResetAutocompletion()")
 		self:RunJS("if (replinterface.EnableDynamicAutocomplete) replinterface.EnableDynamicAutocomplete(500)")
+		self:UpdateTargetCombo()
 	end
 
 	if self.Ready then
@@ -35,6 +47,8 @@ function SQLREPL:Init()
 	end
 end
 
+-- Only reached when the status button reloads the page; the first pass goes through
+-- the base's own Init.
 function SQLREPL:SetupHTML()
 	self.BaseClass.SetupHTML(self)
 	self:AddJSCallback("OnAutocompleteRequest")
@@ -52,7 +66,7 @@ end
 vgui.Register("NoirSqlReplPanel", SQLREPL, "NoirReplPanel")
 
 -- The SQL tab: a bespoke per-session panel rather than a Monaco document, hosting a
--- NoirSqlReplPanel with its OnCode re-pointed at DB queries, above a DListView of the
+-- NoirSqlReplPanel with its OnCode re-pointed at DB queries, above a NoirDBGrid of the
 -- returned rows.
 local PANEL = {}
 
@@ -81,41 +95,24 @@ function PANEL:Init()
 	self.ReplPanel = repl
 	divider:SetTop(repl)
 
-	self:BuildResults({columns = {}, rows = {}})
+	local grid = vgui.Create("NoirDBGrid", divider)
+	grid.OnLog = function(_, text) self:Echo(text) end
+	grid.OnFollow = function(_, query) self:Echo("-- " .. query) self:RunSQL(query, false) end
+	grid.OnApplied = function(_, res, stmts) self:OnBatchApplied(res, stmts) end
+	self.Grid = grid
+	divider:SetBottom(grid)
 end
 
 function PANEL:RequestFocus()
 	if IsValid(self.ReplPanel) then self.ReplPanel:RequestFocus() end
 end
 
--- DListView has no clean "drop all columns" call, so the whole list is rebuilt per
--- query.
-function PANEL:BuildResults(res)
-	if IsValid(self.ResultsTable) then self.ResultsTable:Remove() end
-	local list = vgui.Create("DListView", self.Divider)
-	list:SetSkin("Noir")
-	list:SetMultiSelect(false)
-	local columns = res.columns or {}
-	if #columns == 0 then
-		list:AddColumn("result")
-	else
-		for _, col in ipairs(columns) do
-			list:AddColumn(col)
-		end
-	end
+function PANEL:Echo(text)
+	if IsValid(self.ReplPanel) then self.ReplPanel:AppendText(text) end
+end
 
-	for _, row in ipairs(res.rows or {}) do
-		local cells = {}
-		for i, col in ipairs(columns) do
-			local v = row[col]
-			cells[i] = v == nil and "" or tostring(v)
-		end
-
-		list:AddLine(unpack(cells))
-	end
-
-	self.ResultsTable = list
-	self.Divider:SetBottom(list)
+function PANEL:GetTarget()
+	return IsValid(self.ReplPanel) and self.ReplPanel.Target or "self"
 end
 
 -- `asAnswer` closes the REPL's input fold, so it's set for a typed submission and
@@ -138,11 +135,54 @@ function PANEL:RunSQL(code, asAnswer)
 		Editor.Storage.AddReplHistory(repl.Language or "sql", code)
 	end
 
-	local target = repl.Target or "self"
-	Noir.DB.SendQuery(target, code, function(res) self:ShowResult(res, asAnswer) end)
+	self.LastQuery = code
+	local target = self:GetTarget()
+	local schema = Noir.DB.GetCachedSchema(target)
+	if schema then
+		self:Dispatch(code, asAnswer, target, schema)
+		return
+	end
+
+	-- Editability is decided from the schema, so a cold cache is worth one round-trip
+	-- before the query itself.
+	Noir.DB.SendSchema(target, function(fetched)
+		if IsValid(self) then self:Dispatch(code, asAnswer, target, fetched or {tables = {}}) end
+	end)
 end
 
-function PANEL:ShowResult(res, asAnswer)
+-- Re-runs whatever produced the current grid, used to refresh after applying edits.
+function PANEL:Refresh()
+	if self.LastQuery then self:RunSQL(self.LastQuery, false) end
+end
+
+function PANEL:Dispatch(code, asAnswer, target, schema)
+	local name = Noir.DB.AnalyzeSelect(code)
+	local tbl = name and Noir.DB.FindTable(schema, name)
+	-- Carrying the rowid is what lets the grid key an UPDATE back to a row the user
+	-- never selected a key for.
+	local query = (tbl and tbl.rowid) and Noir.DB.AddRowIdToSelect(code) or code
+
+	Noir.DB.SendQuery(target, query, function(res)
+		if not IsValid(self) then return end
+		res = res or {}
+		-- A failure on a rewritten query may be the rewrite's fault, so the user's own
+		-- query gets a read-only second chance before the error is reported.
+		if not res.ok and query ~= code then
+			Noir.DB.SendQuery(target, code, function(plain)
+				if IsValid(self) then self:ShowResult(plain, asAnswer, {target = target, schema = schema, tableName = name, query = code}) end
+			end)
+
+			return
+		end
+
+		-- DDL and writes typed into the REPL can invalidate what the grid and
+		-- autocomplete believe the schema to be.
+		if res.ok and not name then Noir.DB.InvalidateSchema(target) end
+		self:ShowResult(res, asAnswer, {target = target, schema = schema, table = tbl, tableName = name, query = code})
+	end)
+end
+
+function PANEL:ShowResult(res, asAnswer, ctx)
 	res = res or {}
 	local repl = self.ReplPanel
 	if not IsValid(repl) then return end
@@ -150,7 +190,7 @@ function PANEL:ShowResult(res, asAnswer)
 		repl:SetStatus("SQL error", Color(150, 0, 0), true)
 		local segs = {"--[[sql]] ", Color(230, 120, 120), tostring(res.error or "error"), false}
 		if asAnswer then repl:AppendColoredAnswer(segs) else repl:AppendColored(segs) end
-		self:BuildResults({columns = {}, rows = {}})
+		self.Grid:SetResult({columns = {}, rows = {}})
 		return
 	end
 
@@ -159,7 +199,25 @@ function PANEL:ShowResult(res, asAnswer)
 	repl:SetStatus(summary, Color(0, 150, 0), true)
 	local line = "--[[sql]] " .. summary
 	if asAnswer then repl:AppendAnswer(line) else repl:AppendText(line) end
-	self:BuildResults(res)
+	self.Grid:SetResult(res, ctx)
+end
+
+function PANEL:OnBatchApplied(res, stmts)
+	local repl = self.ReplPanel
+	if not IsValid(repl) then return end
+	if not res.ok then
+		repl:SetStatus("Apply failed", Color(150, 0, 0), true)
+		repl:AppendColored({
+			"--[[sql]] apply failed: ", Color(230, 120, 120), tostring(res.error or "error"), false,
+			"\n" .. tostring(res.failedStatement or "")
+		})
+
+		return
+	end
+
+	repl:SetStatus(res.message or "applied", Color(0, 150, 0), true)
+	repl:AppendText(Format("--[[sql]] applied %d statement%s, rolled nothing back", #stmts, #stmts == 1 and "" or "s"))
+	self:Refresh()
 end
 
 vgui.Register("NoirDatabaseTab", PANEL, "DPanel")
@@ -268,7 +326,7 @@ function Editor.Database.OpenQueryTab(target, query, runNow)
 	local panel = session.DBPanel
 	if IsValid(panel) and target then Editor.Database.SetPanelTarget(panel, target) end
 	if runNow and IsValid(panel) and isstring(query) then
-		panel.ReplPanel:AppendText("-- " .. query)
+		panel:Echo("-- " .. query)
 		panel:RunSQL(query, false)
 	end
 

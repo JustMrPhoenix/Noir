@@ -121,6 +121,7 @@ end
 function Editor.Show()
 	if coh then coh.StartChat() end
 	if IsValid(Editor.Frame) then
+		Editor.Sidebar.EnsureActiveView()
 		Editor.Frame:Show()
 		Editor.Frame:MakePopup()
 		return

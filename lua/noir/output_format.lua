@@ -31,6 +31,7 @@ Format.MessageFuncSet = {
 	MsgN = true,
 	MsgAll = true,
 	ErrorNoHalt = true,
+	ErrorNoHaltWithStack = true,
 	PrintMessage = true,
 	-- Rendered verbatim, without the console's realm prefix. Used by the GCompute
 	-- fallback for output that is Lua code rather than raw console text.
@@ -47,6 +48,7 @@ local MSG_SHAPE = {
 	MsgC = {sep = "", color = true},
 	MsgAll = {sep = ""},
 	ErrorNoHalt = {sep = ""},
+	ErrorNoHaltWithStack = {sep = ""},
 	PrintMessage = {sep = " "},
 	code = {sep = "", color = true},
 }
