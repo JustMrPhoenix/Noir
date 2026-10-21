@@ -257,6 +257,7 @@ function PANEL:Init()
 	self.ModelEntry.OnEnter = searchBtn.DoClick
 	self.ListView.OnRowSelected = function(_, _, row) if IsValid(row.Entity) then Highlight.Set(row.Entity) end end
 	self.ListView.DoDoubleClick = function(_, _, row) self:SelectEntity(row.Entity, row) end
+	self.ListView.OnRowRightClick = function(_, _, row) self:OpenRowMenu(row) end
 	self.ListView.OnCursorExited = function() Highlight.Clear() end
 	self.SelectBtn.DoClick = function()
 		local _, row = self.ListView:GetSelectedLine()
@@ -291,7 +292,7 @@ function PANEL:AddResults(descriptors, realm)
 	local plyPos = LocalPlayer():GetPos()
 	local filter = self.Options.filter
 	for _, d in ipairs(descriptors) do
-		local ent = Entity(d.index)
+		local ent = d.entity or Entity(d.index)
 		-- The filter needs a live handle, so unverifiable rows are dropped.
 		if not filter or (IsValid(ent) and filter(ent)) then
 			local pos = IsValid(ent) and ent:GetPos() or Vector(d.x or 0, d.y or 0, d.z or 0)
@@ -331,6 +332,9 @@ function PANEL:RunQuery(mode, params)
 	if target == "local" or target == "both" then
 		local descriptors, err = Noir.EntitySearch.Gather({
 			mode = mode,
+			-- Consumed here, in the realm that gathered it, so the live handles come
+			-- along -- a clientside-only entity can't be found by index later.
+			handles = true,
 			classFilter = params.classFilter,
 			modelFilter = params.modelFilter,
 			radius = params.radius,
@@ -426,13 +430,137 @@ function PANEL:SelectEntity(ent, row)
 	self:SendToConsole(ent, row)
 end
 
--- Evaluated on the entity's own realm, so a server row runs on the server.
-function PANEL:SendToConsole(ent, row)
-	local index = (row and row.Descriptor and row.Descriptor.index) or (IsValid(ent) and ent:EntIndex())
+-- An action that hands back a global's name puts it on the clipboard, since the point
+-- of having one is typing it somewhere else.
+function PANEL:TakeName(data)
+	if not istable(data) or not isstring(data.name) then return "" end
+	SetClipboardText(data.name)
+	return " (copied)"
+end
+
+-- Both realms run the same registered action: the client applies it to its own copy
+-- here, the server gets a bounded `entityAction` request. No Lua text is sent either
+-- way.
+function PANEL:ClientAction(action, ent, params)
+	local ok, message, data = Noir.EntityAction.Apply(action, ent, params, LocalPlayer())
+	self.StatusLabel:SetText(Format("Client: %s%s", message, self:TakeName(data)))
+	if ok and Noir.EntityAction.Actions[action].mutates then self:ScheduleRefresh() end
+end
+
+function PANEL:ServerAction(action, index, params)
+	self.StatusLabel:SetText(Format("Server: %s...", Noir.EntityAction.Actions[action].label:lower()))
+	local sent = Noir.EntityAction.Send({
+		action = action,
+		index = index,
+		params = params,
+		onDone = function(result)
+			if not IsValid(self) then return end
+			self.StatusLabel:SetText(Format("Server: %s%s", result.message or "no answer", self:TakeName(result.data)))
+			if result.ok and Noir.EntityAction.Actions[action].mutates then self:ScheduleRefresh() end
+		end
+	})
+
+	-- nil means the request never went out; Send has already logged why.
+	if not sent then self.StatusLabel:SetText("Server: " .. Noir.Network.NoRemoteError) end
+end
+
+-- A removed or moved entity makes its row stale, so re-run the query once the action
+-- has had time to land.
+function PANEL:ScheduleRefresh()
+	timer.Simple(0.4, function() if IsValid(self) then self:Refresh() end end)
+end
+
+-- Client and server actions are both offered whatever realm the row came from: a
+-- server entity usually has a client copy worth poking at, and removing that copy
+-- locally is a legitimate thing to want.
+function PANEL:OpenRowMenu(row)
+	if not row then return end
+	local index = row.Descriptor and row.Descriptor.index
 	if not index then return end
+	if IsValid(row.Entity) then Highlight.Set(row.Entity) end
+	local menu = DermaMenu()
+	menu:SetSkin("Noir")
+	Noir.Utils.AddMenuOption(menu, "Send to console", function()
+		self:SendToConsole(row.Entity, row)
+	end, "icon16/application_xp_terminal.png")
+
+	local aim = LocalPlayer():GetEyeTrace().HitPos
+	local ent = row.Entity
+	menu:AddSpacer()
+	local clientBring = Noir.Utils.AddMenuOption(menu, "Bring here (client)", function()
+		self:ClientAction("move", ent, {pos = aim})
+	end, "icon16/arrow_down.png")
+
+	local clientRemove = Noir.Utils.AddMenuOption(menu, "Remove (client)", function()
+		Highlight.Clear()
+		self:ClientAction("remove", ent)
+	end, "icon16/cross.png")
+
+	local clientGlobal = Noir.Utils.AddMenuOption(menu, "Save as global (client)", function()
+		self:ClientAction("saveGlobal", ent)
+	end, "icon16/tag_blue.png")
+
+	clientGlobal:SetTooltip("Parks it in a _NOIR_ENT global for a client-realm REPL run")
+
+	-- A networked entity is re-sent by the server a tick later, so a clientside move is
+	-- only meaningful on something the client owns.
+	clientBring:SetTooltip("Clientside only -- the server overrides it for a networked entity")
+	if not IsValid(ent) then
+		clientBring:SetDisabled(true)
+		clientRemove:SetDisabled(true)
+		clientGlobal:SetDisabled(true)
+	end
+
+	menu:AddSpacer()
+	local serverBring = Noir.Utils.AddMenuOption(menu, "Bring here (server)", function()
+		self:ServerAction("move", index, {pos = aim})
+	end, "icon16/arrow_down.png")
+
+	local serverRemove = Noir.Utils.AddMenuOption(menu, "Remove (server)", function()
+		self:ServerAction("remove", index)
+	end, "icon16/cross.png")
+
+	local serverGlobal = Noir.Utils.AddMenuOption(menu, "Save as global (server)", function()
+		self:ServerAction("saveGlobal", index)
+	end, "icon16/tag_blue.png")
+
+	serverGlobal:SetTooltip("Parks it in a _NOIR_ENT global on the server, for a server-realm REPL run")
+
+	-- An index of -1 means the entity only exists on this client, so there is nothing
+	-- for the server to act on.
+	local serverReason
+	if index < 0 then
+		serverReason = "This entity only exists on your client"
+	elseif not (Noir.Network.IsAvailable() or Noir.RemoteFallback()) then
+		serverReason = Noir.Network.NoRemoteError
+	end
+
+	if serverReason then
+		for _, option in ipairs({serverBring, serverRemove, serverGlobal}) do
+			option:SetDisabled(true)
+			option:SetTooltip(serverReason)
+		end
+	end
+
+	menu:Open()
+end
+
+-- Evaluated on the entity's own realm, so a server row runs on the server. A
+-- clientside-only entity has an index of -1 and so no expression that names it; it
+-- gets parked in a global and that is evaluated instead.
+function PANEL:SendToConsole(ent, row)
 	if not (Noir.Editor and Noir.Editor.Console and Noir.Editor.Console.Evaluate) then return end
-	local target = (row and row.Realm == "server") and "server" or "self"
-	Noir.Editor.Console.Evaluate(Format("Entity(%d)", index), target, "Entity")
+	local index = (row and row.Descriptor and row.Descriptor.index) or (IsValid(ent) and ent:EntIndex())
+	if index and index > 0 then
+		local target = (row and row.Realm == "server") and "server" or "self"
+		Noir.Editor.Console.Evaluate(Format("Entity(%d)", index), target, "Entity")
+		return
+	end
+
+	if not IsValid(ent) then return end
+	local name = Noir.Utils.SaveAsGlobal(ent, "_NOIR_ENT")
+	self.StatusLabel:SetText(Format("Client-only entity, saved as %s", name))
+	Noir.Editor.Console.Evaluate(name, "self", "Entity")
 end
 
 function PANEL:OnRemove()

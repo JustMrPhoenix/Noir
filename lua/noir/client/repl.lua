@@ -40,9 +40,8 @@ for _, choice in ipairs(LANGUAGE_CHOICES) do
 end
 local LANGUAGE_COMBO_WIDTH = 70
 
--- JS runs locally in this console, so the target selector collapses to one entry.
-local JS_TARGET_LABEL = "This console"
-local JS_TARGET_ICON = "icon16/application_xp_terminal.png"
+-- JS never leaves this client, so its targets are HTML panels rather than realms.
+local JS_THIS_LABEL = "This console"
 
 function PANEL:Init()
 	local html = self:Add("DHTML")
@@ -134,9 +133,12 @@ function PANEL:FillMenu()
 	self.RunMenu = runMenu
 	self.TargetCombobox.Menu = runMenu
 	if self.Language == "javascript" then
-		local option = runMenu:AddOption(JS_TARGET_LABEL, function() end)
-		option:SetIcon(JS_TARGET_ICON)
-		option:SetTextColor(Color(200, 200, 200))
+		Noir.JSTargets.FillMenu(runMenu, {
+			current = self.JSTarget,
+			thisLabel = JS_THIS_LABEL,
+			onSelect = function(target) self:SetJSTarget(target) end
+		})
+
 		return
 	end
 
@@ -168,12 +170,21 @@ end
 
 function PANEL:UpdateTargetCombo()
 	if self.Language == "javascript" then
-		self.TargetCombobox:SetIcon(JS_TARGET_ICON)
-		self.TargetCombobox:SetText(JS_TARGET_LABEL)
+		self.TargetCombobox:SetIcon(Noir.JSTargets.Icon(self.JSTarget))
+		self.TargetCombobox:SetText(Noir.JSTargets.Label(self.JSTarget, JS_THIS_LABEL, 22))
+		self.TargetCombobox:SetTooltip(Noir.JSTargets.Label(self.JSTarget, JS_THIS_LABEL))
 	else
 		self.TargetCombobox:SetIcon(self.TargetIcon or "icon16/user.png")
 		self.TargetCombobox:SetText(self.TargetLabel or "Run on self")
 	end
+end
+
+-- The JS counterpart to SetTarget. Panel targets can't outlive the session, so this
+-- is deliberately not persisted.
+function PANEL:SetJSTarget(target)
+	self.JSTarget = target
+	self:UpdateTargetCombo()
+	self:SetStatus("JS target: " .. Noir.JSTargets.Label(target, JS_THIS_LABEL), Color(70, 130, 200), true)
 end
 
 function PANEL:SetTarget(label, target, icon)
@@ -307,7 +318,24 @@ end
 function PANEL:RunJSCode(code)
 	local identifier = "Noir.repl" .. self.ReplCounter
 	self.ReplCounter = self.ReplCounter + 1
-	self.HTMLPanel:RunJavascript(Noir.BuildJSEval(identifier, code, true))
+	local panel, err = Noir.JSTargets.Resolve(self.JSTarget, self.HTMLPanel)
+	-- JS_OnJSResult sets the error status and prints the reason into the console.
+	if not panel then
+		self:JS_OnJSResult(identifier, "ERROR", err)
+		return
+	end
+
+	local captured = Noir.JSTargets.Eval(panel, code, function(kind, text)
+		self:JS_OnJSResult(identifier, kind, text)
+	end)
+
+	-- An engine HTML panel has no AddFunction, so the snippet ran but nothing can come
+	-- back from it.
+	if not captured then
+		self:SetStatus("Ran (JS, target cannot report results)", Color(150, 100, 0), true)
+		self:AppendAnswer(Format("/* %-13s: sent */ target cannot report results", identifier))
+	end
+
 	self:UpdateCOH()
 end
 
@@ -650,7 +678,6 @@ function PANEL:SetupHTML()
 		end
 	end)
 
-	self.HTMLPanel:AddFunction("noirjs", "OnResult", function(identifier, kind, text) self:JS_OnJSResult(identifier, kind, text) end)
 	self:AddJSCallback("OnCode")
 	self:AddJSCallback("OnAction")
 	self:AddJSCallback("OnFileExistsRequest")

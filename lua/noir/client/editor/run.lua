@@ -1,6 +1,23 @@
 local Editor = Noir.Editor or {}
 Noir.Editor = Editor
 Editor.Run = Editor.Run or {}
+-- Per-tab JavaScript target, kept off the session table: a panel reference can't go
+-- into sessions.json, and a target is only meaningful while that panel lives.
+Editor.Run.JSTargets = Editor.Run.JSTargets or setmetatable({}, {__mode = "k"})
+
+function Editor.Run.GetJSTarget(session)
+	return Editor.Run.JSTargets[session]
+end
+
+function Editor.Run.SetJSTarget(session, target)
+	Editor.Run.JSTargets[session] = target
+	-- The target can be set from the Panel Explorer with the editor closed.
+	if not IsValid(Editor.MonacoPanel) then return end
+	Editor.MonacoPanel:SetStatus(
+		"JS target: " .. Noir.JSTargets.Label(target, "This editor view"),
+		Color(70, 130, 200), true
+	)
+end
 
 function Editor.Run.Code(target)
 	-- Console and SQL tabs have their own input handling.
@@ -34,15 +51,27 @@ function Editor.Run.Code(target)
 end
 
 function Editor.Run.Execute(session, target)
-	-- JS is local-only, so `target` is ignored and nothing is networked.
-	-- BuildJSEditorRun swaps in the original console for the run, so output prints
-	-- plainly rather than through the Editor's "[Editor]"-prefixed overrides.
-	-- RunJavascript directly, since PANEL:RunJS would Format() the snippet.
+	-- JS never leaves this client, so the realm `target` is ignored; the tab's own JS
+	-- target picks which HTML panel runs it, defaulting to the editor's view.
+	-- JSTargets.Run swaps in the original console for the run, so output prints plainly
+	-- rather than through the Editor's "[Editor]"-prefixed overrides.
 	if session.language == "javascript" then
-		Editor.MonacoPanel.HTMLPanel:RunJavascript(Noir.BuildJSEditorRun(session.code))
-		Editor.MonacoPanel:SetStatus("Ran as JavaScript (output in game console)", Color(0, 150, 0), true)
+		local jsTarget = Editor.Run.GetJSTarget(session)
+		local panel, err = Noir.JSTargets.Resolve(jsTarget, Editor.MonacoPanel.HTMLPanel)
+		if not panel then
+			Editor.MonacoPanel:SetStatus(Format("Could not run JavaScript: %s", err), Color(150, 0, 0), true)
+			return
+		end
+
+		Noir.JSTargets.Run(panel, session.code)
+		Editor.MonacoPanel:SetStatus(
+			Format("Ran as JavaScript in %s (output in game console)", Noir.JSTargets.Label(jsTarget, "this editor view")),
+			Color(0, 150, 0), true
+		)
+
 		return
 	end
+
 	local targets
 	if target == "clients" then
 		targets = #player.GetHumans()

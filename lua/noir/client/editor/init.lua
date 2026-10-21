@@ -114,6 +114,7 @@ function Editor.RegisterActions(panel)
 	panel:AddAction("toggleSidebar", "View: Toggle Sidebar", function() Editor.Sidebar.Toggle() end, "Mod.CtrlCmd | Key.KeyB")
 	panel:AddAction("runAutorun", "Noir: Run Autorun Scripts", function() if Noir.Autorun then Noir.Autorun.RunAll() end end)
 	panel:AddAction("openEntitySelector", "Noir: Show Entity Search", function() Editor.Sidebar.ActivateView("entitysearch") end, "Mod.CtrlCmd | Mod.Shift | Key.KeyE")
+	panel:AddAction("openPanelExplorer", "Noir: Show Panel Explorer", function() Editor.Sidebar.ActivateView("panels") end, "Mod.CtrlCmd | Mod.Shift | Key.KeyU")
 	panel:AddAction("openDashboard", "Noir: Open Dashboard", function() Noir.Dashboard.Show() end, "Mod.CtrlCmd | Mod.Shift | Key.KeyD")
 	panel:AddAction("openFindInFiles", "Noir: Find in Files", function() Noir.FileSearch.UI.Show() end, "Mod.CtrlCmd | Mod.Shift | Key.KeyF")
 end

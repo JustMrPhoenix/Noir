@@ -20,7 +20,11 @@ end
 -- Positions ride along as plain numbers, since util.TableToJSON can't serialise a
 -- Vector, so the client computes distances relative to its own player and the two
 -- realms' distance columns stay consistent.
-function EntitySearch.Describe(ent)
+-- `keepHandle` attaches the live entity, which only a same-realm caller may ask for --
+-- a descriptor that is about to be networked has to stay JSON-serialisable. It is what
+-- makes a clientside-only entity (EntIndex -1, so Entity(index) can't find it again)
+-- usable to the UI.
+function EntitySearch.Describe(ent, keepHandle)
 	local pos = ent:GetPos()
 	return {
 		index = ent:EntIndex(),
@@ -28,7 +32,8 @@ function EntitySearch.Describe(ent)
 		model = ent:GetModel() or "",
 		x = pos.x,
 		y = pos.y,
-		z = pos.z
+		z = pos.z,
+		entity = keepHandle and ent or nil
 	}
 end
 
@@ -36,7 +41,7 @@ end
 -- evaluate to an entity or a collection of them. Returns (descriptors, nil) or
 -- (nil, errorMessage). Same trust level as the REPL; the remote path is superadmin-
 -- gated by the channel open.
-function EntitySearch.RunSnippet(code, maxResults, runner)
+function EntitySearch.RunSnippet(code, maxResults, runner, keepHandles)
 	if not code or string.Trim(code) == "" then return nil, "empty Lua snippet" end
 	maxResults = maxResults or EntitySearch.DEFAULTS.maxResults
 
@@ -47,10 +52,10 @@ function EntitySearch.RunSnippet(code, maxResults, runner)
 	local descriptors = {}
 	for _, value in ipairs(returns) do
 		if isentity(value) and IsValid(value) then
-			descriptors[#descriptors + 1] = EntitySearch.Describe(value)
+			descriptors[#descriptors + 1] = EntitySearch.Describe(value, keepHandles)
 		elseif istable(value) then
 			for _, ent in pairs(value) do
-				if isentity(ent) and IsValid(ent) then descriptors[#descriptors + 1] = EntitySearch.Describe(ent) end
+				if isentity(ent) and IsValid(ent) then descriptors[#descriptors + 1] = EntitySearch.Describe(ent, keepHandles) end
 				if #descriptors >= maxResults then break end
 			end
 		end
@@ -71,10 +76,12 @@ end
 --   mode = "filter"  classFilter / modelFilter glob patterns
 --   mode = "nearby"  radius / origin sphere query
 --   mode = "lua"     code / runner snippet, the only mode that can set `err`
+-- `opts.handles` keeps the live entity on each descriptor; only a caller that consumes
+-- the result in this realm may set it (see Describe).
 function EntitySearch.Gather(opts, ignore)
 	opts = opts or {}
 	if opts.mode == "lua" then
-		return EntitySearch.RunSnippet(opts.code, opts.maxResults, opts.runner)
+		return EntitySearch.RunSnippet(opts.code, opts.maxResults, opts.runner, opts.handles)
 	end
 
 	local maxResults = opts.maxResults or EntitySearch.DEFAULTS.maxResults
@@ -89,7 +96,7 @@ function EntitySearch.Gather(opts, ignore)
 			if not matchesPattern(ent:GetModel() or "", opts.modelFilter) then continue end
 		end
 
-		results[#results + 1] = EntitySearch.Describe(ent)
+		results[#results + 1] = EntitySearch.Describe(ent, opts.handles)
 		if #results >= maxResults then break end
 	end
 

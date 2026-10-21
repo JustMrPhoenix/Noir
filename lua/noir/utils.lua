@@ -68,6 +68,25 @@ function Utils.CreateLanguageCombo(parent, choices, onSelect)
 	return combo
 end
 
+-- Parks a value in a global so the REPL -- or a Lua expression anywhere else, like a
+-- JavaScript target -- has a name to reach it by. A panel, or a clientside-only entity
+-- whose EntIndex is -1, has no Entity(index)-style expression naming it. One name per
+-- value: asking twice hands back the same global rather than aliasing it.
+Utils.Globals = Utils.Globals or setmetatable({}, {__mode = "k"})
+Utils.GlobalCounts = Utils.GlobalCounts or {}
+function Utils.SaveAsGlobal(value, prefix)
+	if value == nil then return end
+	local existing = Utils.Globals[value]
+	if existing and _G[existing] == value then return existing end
+	prefix = prefix or "_NOIR_VAR"
+	local count = (Utils.GlobalCounts[prefix] or 0) + 1
+	Utils.GlobalCounts[prefix] = count
+	local name = Format("%s%02d", prefix, count)
+	_G[name] = value
+	Utils.Globals[value] = name
+	return name
+end
+
 -- Prepend a centered title line to a Coherent-overlay status block.
 function Utils.CenterCOHTitle(text, title)
 	local maxLineLen = 0

@@ -146,16 +146,26 @@ function PANEL:RunJS(code, ...)
 	self.HTMLPanel:RunJavascript(js)
 end
 
+-- Both the editor's problem list and Monaco's markers. Anything that bails out of
+-- validation has to come through here, or the previous tab's (or language's) findings
+-- stay on screen as if they still applied.
+function PANEL:ClearProblems()
+	self.ErrorList:Clear()
+	self.ErrorList:ClearSelection()
+	self.LastReport = {errors = 0, warnings = 0, events = {}}
+	self:SubmitLuaReport({})
+end
+
 function PANEL:ValidateCode()
 	self.LastValidated = CurTime()
 	if self.Code == "" then
-		self:SubmitLuaReport({})
+		self:ClearProblems()
 		self:SetStatus("Validated", Color(0, 150, 0))
 		return
 	end
 
 	if self.Language ~= "glua" then
-		self:SubmitLuaReport({})
+		self:ClearProblems()
 		local langName = self.Language
 		if self.LanguageData.aliases and #self.LanguageData.aliases then langName = self.LanguageData.aliases[1] end
 		self:SetStatus(("No validation (%s)"):format(langName), Color(0, 150, 0), true)
@@ -163,6 +173,7 @@ function PANEL:ValidateCode()
 	end
 
 	if not luacheck then
+		self:ClearProblems()
 		self:SetStatus("No validation: luacheck not found", Color(0, 150, 0), true)
 		return
 	end
@@ -223,7 +234,7 @@ function PANEL:ValidateCode()
 		self.LastReport = reportInfo
 		self:SubmitLuaReport(luaReportEvents)
 	else
-		self:SubmitLuaReport({})
+		self:ClearProblems()
 	end
 
 	if self.OnValidation then self:OnValidation(succ, reportInfo) end
@@ -392,6 +403,9 @@ function PANEL:JS_OnSessionSet(session)
 	self:UpdateLanguageCombo(session.language)
 	if self.OnSessionSet then self:OnSessionSet(session) end
 	self:JS_OnCode(session.code)
+	-- Straight away rather than on the edit cooldown: the list on screen still belongs
+	-- to the tab we just left.
+	self:ValidateCode()
 end
 
 function PANEL:JS_OnLanguages(_, languages)

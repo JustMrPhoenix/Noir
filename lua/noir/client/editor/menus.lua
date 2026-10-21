@@ -103,6 +103,15 @@ function Editor.UI.BuildMenuBar(frame)
 	Editor.UI.RunOptions.clients = Noir.Utils.AddMenuOption(runMenu, "Run on clients", function() Editor.Run.Code("clients") end, "icon16/group.png")
 	Editor.UI.RunOptions.shared = Noir.Utils.AddMenuOption(runMenu, "Run on shared", function() Editor.Run.Code("shared") end, "icon16/world.png")
 	runMenu:AddSpacer():SetTall(10)
+	-- Where a JavaScript tab runs: an HTML panel rather than a realm. Only the label
+	-- and contents are rebuilt on open; discovery has to be fresh.
+	local jsSubmenu, jsMenu = runMenu:AddSubMenu("JavaScript target")
+	jsMenu:SetIcon("icon16/page_white_code.png")
+	jsMenu:SetTextColor(Color(200, 200, 200))
+	jsSubmenu:SetDeleteSelf(false)
+	jsSubmenu:SetSkin("Noir")
+	Editor.UI.JSTargetSubmenu = jsSubmenu
+	Editor.UI.JSTargetParent = jsMenu
 	local autorunSubmenu, autorunMenu = runMenu:AddSubMenu("Autorun")
 	autorunMenu:SetIcon("icon16/control_play_blue.png")
 	autorunMenu:SetTextColor(Color(200, 200, 200))
@@ -140,6 +149,23 @@ function Editor.UI.BuildMenuBar(frame)
 		end
 
 		Editor.UI.RunOnClientParent:SetDisabled(not anyClientAllowed)
+
+		for i = 1, jsSubmenu:ChildCount() do
+			jsSubmenu:GetChild(i):Remove()
+		end
+
+		local isJS = active ~= nil and active.language == "javascript"
+		jsMenu:SetDisabled(not isJS)
+		if isJS then
+			jsMenu:SetText("JavaScript target: " .. Noir.JSTargets.Label(Editor.Run.GetJSTarget(active), "This editor view", 40))
+			Noir.JSTargets.FillMenu(jsSubmenu, {
+				current = Editor.Run.GetJSTarget(active),
+				thisLabel = "This editor view",
+				onSelect = function(target) Editor.Run.SetJSTarget(active, target) end
+			})
+		else
+			jsMenu:SetText("JavaScript target")
+		end
 
 		for i = 1, autorunSubmenu:ChildCount() do
 			autorunSubmenu:GetChild(i):Remove()
