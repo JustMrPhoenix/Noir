@@ -641,6 +641,145 @@ function Format.FormatMessage(message, messageData, displayFull)
 	return text == "" and "nil" or text
 end
 
+-- Dumb Lua/GLua tokenizer: returns a flat sequence of alternating Color and string
+-- values, the shape MsgC takes as varargs and the REPL's AppendColored takes as a list.
+-- Palette is Monaco's built-in vs-dark and the categories are the tokens gmod-monaco's
+-- GLua tokenizer emits, so console output matches the editor.
+Format.SyntaxColors = {
+	keyword = Color(86, 156, 214),
+	identifier = Color(212, 212, 212),
+	string = Color(206, 145, 120),
+	number = Color(181, 206, 168),
+	numberHex = Color(91, 180, 152),
+	comment = Color(96, 139, 78),
+	delimiter = Color(220, 220, 220),
+}
+
+local KEYWORDS = {}
+for word in ("and break do else elseif end false for function goto if in local nil not "
+	.. "or repeat return then true until while continue"):gmatch("%S+") do
+	KEYWORDS[word] = true
+end
+
+-- Number of `=` signs in a long bracket opening at `i` ("[[", "[==[", ...), else nil.
+local function longOpen(code, i)
+	local eq = string.match(code, "^%[(=*)%[", i)
+	return eq and #eq
+end
+
+-- Last character of a long bracket, or of a quoted string, starting at `i`. Unterminated
+-- ones stop at the end of the string (or the line) rather than erroring.
+local function longClose(code, i, level)
+	local _, e = string.find(code, "]" .. string.rep("=", level) .. "]", i, true)
+	return e or #code
+end
+
+local function quotedClose(code, i)
+	local quote = string.sub(code, i, i)
+	local j = i + 1
+	while j <= #code do
+		local ch = string.sub(code, j, j)
+		if ch == "\\" then
+			j = j + 2
+		elseif ch == quote then
+			return j
+		elseif ch == "\n" then
+			return j - 1
+		else
+			j = j + 1
+		end
+	end
+
+	return #code
+end
+
+local function matchNumber(code, i)
+	local hex = string.match(code, "^0[xX][%x_]*%x", i)
+	if hex then return hex, true end
+	return string.match(code, "^%d+%.?%d*[eE][-+]?%d+", i)
+		or string.match(code, "^%.%d+[eE][-+]?%d+", i)
+		or string.match(code, "^%d+%.?%d*", i)
+		or string.match(code, "^%.%d+", i), false
+end
+
+-- `colors` optionally overrides Format.SyntaxColors (missing keys fall back to it).
+function Format.Highlight(code, colors)
+	if not isstring(code) then code = tostring(code) end
+	local palette = Format.SyntaxColors
+	if colors then
+		palette = setmetatable({}, {__index = Format.SyntaxColors})
+		for k, v in pairs(colors) do palette[k] = v end
+	end
+
+	local out, n = {}, 0
+	local last = palette.identifier
+	local function push(color, text)
+		if text == "" then return end
+		if n > 0 and out[n - 1] == color then
+			out[n] = out[n] .. text
+		else
+			out[n + 1], out[n + 2] = color, text
+			n = n + 2
+		end
+
+		last = color
+	end
+
+	local i, len = 1, #code
+	while i <= len do
+		local c = string.sub(code, i, i)
+		local ws = string.match(code, "^%s+", i)
+		local level = (c == "[" or c == "-") and longOpen(code, c == "-" and i + 2 or i) or nil
+		if ws then
+			-- Previous colour, so whitespace never breaks a merged run.
+			push(last, ws)
+			i = i + #ws
+		elseif c == "-" and string.sub(code, i + 1, i + 1) == "-" then
+			local stop = level and longClose(code, i + 2, level) or (string.find(code, "\n", i, true) or len + 1) - 1
+			push(palette.comment, string.sub(code, i, stop))
+			i = stop + 1
+		elseif c == "/" and string.sub(code, i + 1, i + 1) == "/" then
+			local stop = (string.find(code, "\n", i, true) or len + 1) - 1
+			push(palette.comment, string.sub(code, i, stop))
+			i = stop + 1
+		elseif c == "/" and string.sub(code, i + 1, i + 1) == "*" then
+			local _, stop = string.find(code, "*/", i + 2, true)
+			push(palette.comment, string.sub(code, i, stop or len))
+			i = (stop or len) + 1
+		elseif c == "[" and level then
+			local stop = longClose(code, i, level)
+			push(palette.string, string.sub(code, i, stop))
+			i = stop + 1
+		elseif c == "\"" or c == "'" then
+			local stop = quotedClose(code, i)
+			push(palette.string, string.sub(code, i, stop))
+			i = stop + 1
+		elseif string.match(c, "[%a_]") then
+			local name = string.match(code, "^[%w_]+", i)
+			push(KEYWORDS[name] and palette.keyword or palette.identifier, name)
+			i = i + #name
+		elseif string.match(c, "%d") or (c == "." and string.match(string.sub(code, i + 1, i + 1), "%d")) then
+			local num, isHex = matchNumber(code, i)
+			push(isHex and palette.numberHex or palette.number, num)
+			i = i + #num
+		else
+			push(palette.delimiter, c)
+			i = i + 1
+		end
+	end
+
+	return out
+end
+
+-- Chunked because a long snippet can outgrow a single vararg unpack; an even chunk keeps
+-- a colour leading.
+function Format.PrintCode(code, colors)
+	local segs = Format.Highlight(code, colors)
+	for i = 1, #segs, 64 do
+		MsgC(unpack(segs, i, math.min(i + 63, #segs)))
+	end
+end
+
 function Format.RegisterDashboard()
 	if not Noir.Dashboard then return end
 	if Format.DashboardRegistered then Noir.Dashboard.Unregister("Output") end

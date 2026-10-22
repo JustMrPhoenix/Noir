@@ -79,6 +79,9 @@ function SKIN:PaintMenu(panel, w, h)
 	surface.DrawRect(0, 0, w, h)
 end
 
+-- The default skin draws a checkable DMenuOption's tick from its own texture atlas,
+-- which this skin doesn't have -- so checked options would render blank without this.
+local menuCheckIcon = Material("icon16/tick.png")
 function SKIN:PaintMenuOption(panel, w, h)
 	if panel:GetDisabled() then
 		surface.SetDrawColor(Color(0, 0, 0, 100))
@@ -89,6 +92,13 @@ function SKIN:PaintMenuOption(panel, w, h)
 	if panel.Hovered or panel.Highlight then
 		surface.SetDrawColor(4, 57, 94)
 		surface.DrawRect(0, 0, w, h)
+	end
+
+	-- Sits in the 30px text inset DMenuOption reserves, same gutter an option icon uses.
+	if panel.GetChecked and panel:GetChecked() then
+		surface.SetDrawColor(255, 255, 255)
+		surface.SetMaterial(menuCheckIcon)
+		surface.DrawTexturedRect(6, (h - 16) / 2, 16, 16)
 	end
 end
 

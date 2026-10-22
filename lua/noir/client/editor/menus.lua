@@ -216,6 +216,9 @@ function Editor.UI.BuildMenuBar(frame)
 	Noir.Utils.AddMenuOption(viewMenu, "Toggle Console", function() Editor.Console.Toggle() end, "icon16/application_xp_terminal.png", "Ctrl+Shift+C")
 	viewMenu:AddSpacer():SetTall(5)
 	Noir.Utils.AddMenuOption(viewMenu, "Toggle Sidebar", function() Editor.Sidebar.Toggle() end, "icon16/application_side_tree.png", "Ctrl+B")
+	-- Built on demand rather than as a submenu: this menu is created once and reused, so
+	-- a baked-in checklist would show whatever the state was when the frame was built.
+	Noir.Utils.AddMenuOption(viewMenu, "Sidebar Views...", function() Editor.Sidebar.OpenActivityMenu() end, "icon16/application_view_list.png")
 	Noir.Utils.AddMenuOption(viewMenu, "Entity Search", function() Editor.Sidebar.ActivateView("entitysearch") end, "icon16/brick.png", "Ctrl+Shift+E")
 	Noir.Utils.AddMenuOption(viewMenu, "Find in Files", function() Noir.FileSearch.UI.Show() end, "icon16/page_white_magnify.png", "Ctrl+Shift+F")
 	Noir.Utils.AddMenuOption(viewMenu, "Dashboard", function() Noir.Dashboard.Show() end, "icon16/cog.png", "Ctrl+Shift+D")

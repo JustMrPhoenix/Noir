@@ -223,7 +223,8 @@ function Editor.UI.CreateFrame(preload)
 	end
 
 	Editor.Sidebar.RebuildActivityBar()
-	Editor.Sidebar.ActivateView(Editor.Config.activeSidebarView or "explorer", true)
+	local initialView = Editor.Sidebar.InitialView()
+	if initialView then Editor.Sidebar.ActivateView(initialView, true) end
 	local scroller = frame:Add("DHorizontalScroller")
 	scroller:Dock(TOP)
 	scroller:DockMargin(0, -5, -5, 0)

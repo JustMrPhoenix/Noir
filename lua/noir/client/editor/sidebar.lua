@@ -37,12 +37,104 @@ function Editor.Sidebar.RegisterView(id, def)
 	end
 end
 
+-- A view can be hidden from the activity bar (VS Code's right-click menu). The hidden
+-- set lives in the config so a bar the user pruned stays pruned across sessions.
+function Editor.Sidebar.HiddenViews()
+	if not Editor.Config then return {} end
+	Editor.Config.hiddenSidebarViews = Editor.Config.hiddenSidebarViews or {}
+	return Editor.Config.hiddenSidebarViews
+end
+
+function Editor.Sidebar.IsViewHidden(id)
+	return Editor.Sidebar.HiddenViews()[id] == true
+end
+
+function Editor.Sidebar.VisibleViews()
+	local out = {}
+	for _, id in ipairs(Editor.Sidebar.ViewOrder) do
+		if not Editor.Sidebar.IsViewHidden(id) then out[#out + 1] = id end
+	end
+
+	return out
+end
+
+-- Which view to show when the frame is (re)built: the one last active, unless it has
+-- since been hidden or its module is gone. nil means every view is hidden.
+function Editor.Sidebar.InitialView()
+	local id = Editor.Config and Editor.Config.activeSidebarView
+	if id and Editor.Sidebar.Views[id] and not Editor.Sidebar.IsViewHidden(id) then return id end
+	return Editor.Sidebar.VisibleViews()[1]
+end
+
+function Editor.Sidebar.SetViewHidden(id, hidden)
+	if not Editor.Sidebar.Views[id] then return end
+	hidden = hidden and true or nil
+	local hiddenSet = Editor.Sidebar.HiddenViews()
+	if hiddenSet[id] == hidden then return end
+	hiddenSet[id] = hidden
+	Editor.Storage.SaveConfig()
+	Editor.Sidebar.RebuildActivityBar()
+	if not hidden then
+		Editor.Sidebar.ActivateView(id)
+		return
+	end
+
+	if Editor.Sidebar.ActiveView ~= id then return end
+	-- The view that was on screen just went away: fall through to the next one, or
+	-- collapse the sidebar when there is nothing left to put in it.
+	local fallback = Editor.Sidebar.VisibleViews()[1]
+	if fallback then
+		Editor.Sidebar.ActivateView(fallback, true)
+	elseif Editor.Config.sidebarVisible then
+		Editor.Sidebar.Toggle()
+	end
+end
+
+-- Shared by the activity-bar icons, the bar's empty space and the View menu, so the
+-- checkmarks are always built against the current state rather than a cached menu.
+function Editor.Sidebar.OpenActivityMenu(id)
+	local menu = DermaMenu()
+	menu:SetSkin("Noir")
+	local def = id and Editor.Sidebar.Views[id]
+	if def then
+		if def.popout then
+			Noir.Utils.AddMenuOption(menu, "Open in Window", function() def.popout() end, "icon16/application_get.png")
+		end
+
+		Noir.Utils.AddMenuOption(menu, Format("Hide '%s'", def.title or id), function()
+			Editor.Sidebar.SetViewHidden(id, true)
+		end, "icon16/cross.png")
+
+		menu:AddSpacer():SetTall(5)
+	end
+
+	for _, viewId in ipairs(Editor.Sidebar.ViewOrder) do
+		local view = Editor.Sidebar.Views[viewId]
+		local hidden = Editor.Sidebar.IsViewHidden(viewId)
+		local option = Noir.Utils.AddMenuOption(menu, view.title or viewId, function()
+			Editor.Sidebar.SetViewHidden(viewId, not hidden)
+		end)
+
+		option:SetIsCheckable(true)
+		option:SetChecked(not hidden)
+	end
+
+	menu:Open()
+end
+
 function Editor.Sidebar.RebuildActivityBar()
 	local bar = Editor.Sidebar.ActivityBar
 	if not IsValid(bar) then return end
 	bar:Clear()
+	bar:SetMouseInputEnabled(true)
+	-- Right-clicking the empty space below the icons still gets at the view list, which
+	-- is the only way back once every view has been hidden.
+	bar.OnMousePressed = function(_, code)
+		if code == MOUSE_RIGHT then Editor.Sidebar.OpenActivityMenu() end
+	end
+
 	Editor.Sidebar.ActivityButtons = {}
-	for _, id in ipairs(Editor.Sidebar.ViewOrder) do
+	for _, id in ipairs(Editor.Sidebar.VisibleViews()) do
 		local def = Editor.Sidebar.Views[id]
 		local btn = bar:Add("DButton")
 		btn:Dock(TOP)
@@ -68,14 +160,7 @@ function Editor.Sidebar.RebuildActivityBar()
 		end
 
 		btn.DoClick = function() Editor.Sidebar.ActivateView(id) end
-		btn.DoRightClick = function()
-			local d = Editor.Sidebar.Views[id]
-			if not d or not d.popout then return end
-			local menu = DermaMenu()
-			menu:SetSkin("Noir")
-			Noir.Utils.AddMenuOption(menu, "Open in Window", function() d.popout() end, "icon16/application_get.png")
-			menu:Open()
-		end
+		btn.DoRightClick = function() Editor.Sidebar.OpenActivityMenu(id) end
 
 		Editor.Sidebar.ActivityButtons[id] = btn
 	end
@@ -109,6 +194,13 @@ end
 function Editor.Sidebar.ActivateView(id, initial)
 	local def = Editor.Sidebar.Views[id]
 	if not def then return end
+	-- Asking for a hidden view by name (a keybind, the View menu) brings its icon back
+	-- rather than silently doing nothing.
+	if Editor.Sidebar.IsViewHidden(id) then
+		Editor.Sidebar.HiddenViews()[id] = nil
+		Editor.Sidebar.RebuildActivityBar()
+	end
+
 	-- Clicking the already-active icon collapses the sidebar, as VS Code does -- unless
 	-- its panel is gone (a reload drops it), in which case the click should rebuild.
 	if not initial and Editor.Sidebar.ActiveView == id and Editor.Config.sidebarVisible and IsValid(def.panel) then
@@ -148,6 +240,7 @@ end
 -- calls this to close that gap.
 function Editor.Sidebar.EnsureActiveView()
 	local id = Editor.Sidebar.ActiveView or Editor.Config.activeSidebarView
+	if not id or Editor.Sidebar.IsViewHidden(id) then id = Editor.Sidebar.InitialView() end
 	local def = id and Editor.Sidebar.Views[id]
 	if not def or IsValid(def.panel) then return end
 	Editor.Sidebar.ActivateView(id, true)
@@ -159,7 +252,19 @@ function Editor.Sidebar.Toggle()
 	Editor.Sidebar.Panel:SetVisible(Editor.Config.sidebarVisible)
 	if IsValid(Editor.Sidebar.Resizer) then Editor.Sidebar.Resizer:SetVisible(Editor.Config.sidebarVisible) end
 	Editor.Storage.SaveConfig()
-	local def = Editor.Sidebar.Views[Editor.Sidebar.ActiveView]
+	-- Reopening onto a view that was hidden while the sidebar was collapsed would show
+	-- an empty panel; fall through to whatever is still on the bar.
+	local active = Editor.Sidebar.ActiveView
+	if Editor.Config.sidebarVisible and (not active or Editor.Sidebar.IsViewHidden(active)) then
+		local fallback = Editor.Sidebar.InitialView()
+		if fallback then
+			Editor.Sidebar.ActivateView(fallback, true)
+			Editor.Frame:InvalidateLayout()
+			return
+		end
+	end
+
+	local def = Editor.Sidebar.Views[active]
 	if Editor.Config.sidebarVisible then
 		if def and def.onShow then def.onShow(def.panel) end
 	elseif def and def.onHide then

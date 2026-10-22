@@ -139,7 +139,8 @@ function Editor.Storage.LoadConfig()
 			sidebarExpanded = {},
 			sidebarVisible = true,
 			sidebarWidth = 320,
-			activeSidebarView = "explorer"
+			activeSidebarView = "explorer",
+			hiddenSidebarViews = {}
 		}
 
 		if Noir.DEBUG then
