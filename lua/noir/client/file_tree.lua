@@ -27,10 +27,10 @@ local FOLDER_ICON = "icon16/folder.png"
 local LOADING_ICON = "icon16/hourglass.png"
 local ERROR_ICON = "icon16/folder_delete.png"
 local FILE_ICON = "icon16/page_white.png"
--- DTree_Node's own SetExpanded, captured once so lazy nodes can wrap it and report
--- the change. Looked up off the registered control rather than an instance, which
--- doesn't exist yet at load time.
-local baseSetExpanded = vgui.GetControlTable("DTree_Node").SetExpanded
+-- DTree_Node's own SetExpanded, which lazy nodes wrap to report the change. Looked up
+-- off the registered control rather than an instance, and only on first use: on a
+-- listen server this module can be included before derma registers its controls.
+local baseSetExpanded
 local function sortNames(list)
 	table.sort(list, function(a, b) return string.lower(a) < string.lower(b) end)
 	return list
@@ -75,6 +75,7 @@ end
 -- re-asserts the current state and would otherwise report a second time.
 function FileTree.NodeSetExpanded(node, expand, suppressAnimation)
 	local was = node:GetExpanded()
+	baseSetExpanded = baseSetExpanded or vgui.GetControlTable("DTree_Node").SetExpanded
 	baseSetExpanded(node, expand, suppressAnimation)
 	expand = expand and true or false
 	if was == expand then return end

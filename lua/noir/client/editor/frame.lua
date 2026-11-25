@@ -372,10 +372,7 @@ function Editor.UI.CreateFrame(preload)
 	end
 
 	Editor.WireFocusAlpha(monaco.HTMLPanel)
-	monaco.OnOpenURL = function(_, url)
-		if Editor.OpenFileURL(url) then return end
-		gui.OpenURL(url)
-	end
+	monaco.OnOpenURL = function(_, url) Editor.OpenURL(url) end
 	monaco.OnValidation = function() Editor.Run.UpdateCOH() end
 	frame.OnFocusChanged = function(_, hasFocus)
 		Editor.Config.editorSize = {frame:GetSize()}

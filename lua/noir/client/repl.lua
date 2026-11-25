@@ -673,7 +673,9 @@ function PANEL:SetupHTML()
 		Noir.Debug("OpenURL", url)
 		if self.OnOpenURL then
 			self:OnOpenURL(url)
-		elseif not (Noir.Editor and Noir.Editor.OpenFileURL(url)) then
+		elseif Noir.Editor then
+			Noir.Editor.OpenURL(url)
+		else
 			gui.OpenURL(url)
 		end
 	end)

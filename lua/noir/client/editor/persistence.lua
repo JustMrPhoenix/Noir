@@ -77,7 +77,7 @@ end
 -- Live VGUI panels and run channels, stripped from the saved copy below. Each tab
 -- type rebuilds them on restore.
 -- DiskStamp and friends are re-derived from the file by Editor.Watch on load.
-local TRANSIENT_SESSION_FIELDS = {"TabPanel", "ReplPanel", "DBPanel", "runChannels", "DiskStamp", "DiskConflict", "DiskDeleted"}
+local TRANSIENT_SESSION_FIELDS = {"TabPanel", "ReplPanel", "DBPanel", "WikiPanel", "runChannels", "DiskStamp", "DiskConflict", "DiskDeleted"}
 
 function Editor.Storage.SaveJS(jsSessionsData)
 	local sessions = table.Copy(Editor.Sessions)

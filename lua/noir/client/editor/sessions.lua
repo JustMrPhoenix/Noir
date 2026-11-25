@@ -149,9 +149,12 @@ function Editor.Session.Rename(sessionName, newName)
 	if Editor.ActiveSession == session then
 		Editor.Config.activeSession = newName
 		Editor.Storage.SaveConfig()
+		if IsValid(Editor.Frame) then Editor.Frame:SetTitle(newName .. " - [Noir Lua Editor]") end
 	end
 
-	Editor.MonacoPanel:RenameSession(newName, sessionName)
+	-- Monaco never heard of a panel session, and renaming one it doesn't hold raises a
+	-- "Cant find session named" error JS-side.
+	if not Editor.Session.IsPanel(session) then Editor.MonacoPanel:RenameSession(newName, sessionName) end
 	Editor.Storage.QueueSave()
 end
 
@@ -381,6 +384,15 @@ function Editor.OpenFileURL(url)
 	local startLine = tonumber(parsed.query.start)
 	if startLine then Editor.MonacoPanel:GotoLine(startLine) end
 	return true
+end
+
+-- Where every URL the editor's web views hand back is routed: a gmod-file link first,
+-- then whatever the wiki module claims (wiki pages, GMod source links), then the browser.
+-- Wiki loads after this file, so it's resolved at call time rather than captured.
+function Editor.OpenURL(url)
+	if Editor.OpenFileURL(url) then return end
+	if Editor.Wiki and Editor.Wiki.Intercept(url) then return end
+	gui.OpenURL(url)
 end
 
 function Editor.Session.SaveAs(sessionName, callback)

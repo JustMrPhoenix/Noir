@@ -152,25 +152,31 @@ end
 
 local menuTextColor = Color(200, 200, 200)
 local menuHotkeyColor = Color(130, 130, 130)
+-- Right margin the shortcut is drawn at, and the clear space kept between it and the label.
+local HOTKEY_INSET = 12
+local HOTKEY_GAP = 18
 function Utils.AddMenuOption(menu, label, callback, icon, hotkey)
 	local option = menu:AddOption(label, callback)
 	option:SetIcon(icon)
 	option:SetTextColor(menuTextColor)
 	if hotkey and hotkey ~= "" then
 		option.NoirHotkey = hotkey
-		local font = option:GetFont() or "DermaDefault"
-		surface.SetFont(font)
-		local hotkeyWidth = surface.GetTextSize(hotkey)
-		-- Reserve room for the right-aligned shortcut: DMenu sizes every option to the
-		-- widest, so without this the menu comes out too narrow.
-		local baseSizeToContents = option.SizeToContents
-		function option:SizeToContents()
-			baseSizeToContents(self)
-			self:SetWide(self:GetWide() + hotkeyWidth + 24)
+		-- Room for the right-aligned shortcut has to be reserved in PerformLayout, not
+		-- SizeToContents: DMenu widens itself to the widest option by invalidating each
+		-- one's layout, and DMenuOption:PerformLayout sizes purely from GetContentSize,
+		-- so a SizeToContents override is never consulted and the label runs under the
+		-- shortcut. The font is only settled once the skin has been applied, so it's
+		-- read here rather than captured at creation.
+		local basePerformLayout = option.PerformLayout
+		function option:PerformLayout(w, h)
+			basePerformLayout(self, w, h)
+			surface.SetFont(self:GetFont() or "DermaDefault")
+			local contentW = self:GetContentSize()
+			self:SetWide(math.max(self:GetWide(), contentW + 30 + surface.GetTextSize(self.NoirHotkey) + HOTKEY_GAP))
 		end
 
 		option.PaintOver = function(self, w, h)
-			draw.SimpleText(self.NoirHotkey, font, w - 12, h / 2, menuHotkeyColor, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+			draw.SimpleText(self.NoirHotkey, self:GetFont() or "DermaDefault", w - HOTKEY_INSET, h / 2, menuHotkeyColor, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
 		end
 	end
 
@@ -197,6 +203,11 @@ function Utils.FixFilePath(filePath, fileName)
 		return "LUA", table.concat(pathSplit, "/")
 	end
 	return filePath, fileName
+end
+
+-- RFC 3986 unreserved set kept as-is, everything else percent-escaped.
+function Utils.URLEncode(str)
+	return (string.gsub(str, "[^%w%-%._~]", function(c) return string.format("%%%02X", string.byte(c)) end))
 end
 
 function Utils.URLDecode(str)

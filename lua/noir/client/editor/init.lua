@@ -13,7 +13,8 @@ Editor.PendingOnReady = Editor.PendingOnReady or {}
 Editor.SessionType = {
 	Editor = "editor",
 	Console = "console",
-	SQL = "sql"
+	SQL = "sql",
+	Wiki = "wiki"
 }
 
 -- Each tab kind registers a def describing what it is -- icon, capabilities, content-
@@ -117,6 +118,7 @@ function Editor.RegisterActions(panel)
 	panel:AddAction("openPanelExplorer", "Noir: Show Panel Explorer", function() Editor.Sidebar.ActivateView("panels") end, "Mod.CtrlCmd | Mod.Shift | Key.KeyU")
 	panel:AddAction("openDashboard", "Noir: Open Dashboard", function() Noir.Dashboard.Show() end, "Mod.CtrlCmd | Mod.Shift | Key.KeyD")
 	panel:AddAction("openFindInFiles", "Noir: Find in Files", function() Noir.FileSearch.UI.Show() end, "Mod.CtrlCmd | Mod.Shift | Key.KeyF")
+	panel:AddAction("openWiki", "Noir: Open GMod Wiki", function() Editor.Wiki.Show() end)
 end
 
 function Editor.Show()
@@ -139,6 +141,16 @@ Editor.PreloadConvar = CreateConVar("noir_preload", "0", FCVAR_ARCHIVE, "Silentl
 -- Build the frame hidden, purely to warm the DHTML page before the first open.
 function Editor.Preload()
 	if IsValid(Editor.Frame) then return end
+	-- Noir.Load runs before derma has registered its controls, so building the frame
+	-- now would just fail; wait for the world like the first-run greeting does.
+	if not vgui.GetControlTable("DFrame") then
+		hook.Add("InitPostEntity", "NoirEditorPreload", function()
+			hook.Remove("InitPostEntity", "NoirEditorPreload")
+			Editor.Preload()
+		end)
+		return
+	end
+
 	Editor.UI.CreateFrame(true)
 end
 
@@ -206,6 +218,30 @@ function Editor.RegisterDashboard()
 			default = 2,
 			min = 1,
 			max = 60
+		},
+		{
+			key = "wikiInEditor",
+			type = "bool",
+			label = "Open wiki links in the editor",
+			description = "Garry's Mod wiki links -- from Monaco's hover docs, the REPL, or any other addon -- open as an editor tab instead of in the Steam browser.",
+			category = "Wiki",
+			default = true
+		},
+		{
+			key = "wikiReuseTab",
+			type = "bool",
+			label = "Reuse the open wiki tab",
+			description = "Follow a wiki link in the tab that is already open rather than adding another one. A page that is already open is always just activated.",
+			category = "Wiki",
+			default = true
+		},
+		{
+			key = "wikiSourceLinks",
+			type = "bool",
+			label = "Open source links as local files",
+			description = "A wiki \"View source\" link points into Facepunch/garrysmod on GitHub, whose paths are your own garrysmod folder. Open the file from disk at the linked line instead. Falls back to the browser when the file isn\'t there.",
+			category = "Wiki",
+			default = true
 		},
 		{
 			key = "replHistoryPersist",
