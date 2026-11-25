@@ -158,6 +158,9 @@ function Editor.Console.Evaluate(code, target, label)
 		Noir.Utils.ForwardPanelMessage(panel, target, label, sender, channelId, message, data)
 		if message == "run" then Noir.Network.CloseChannel(channelId) end
 	end, id)
+	Noir.OnRunRefused(id, function(reason)
+		panel:AppendText(Format("--[[Could not evaluate on %s: %s]]", Noir.TargetLabel(target), reason))
+	end)
 
 	-- SendCode throws on an unreachable target, and Evaluate is called straight from UI
 	-- handlers, so report it in the console rather than erroring out of them.

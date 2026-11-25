@@ -147,7 +147,9 @@ function EntitySearch.SendRemote(opts, ctx)
 
 	return Noir.Network.Request("entitySearch", "server", payload, function(reply)
 		if ctx.OnRemoteResults then ctx.OnRemoteResults(util.JSONToTable(reply) or {}) end
-	end)
+	end, {onFail = function(reason)
+		if ctx.OnRemoteResults then ctx.OnRemoteResults({results = {}, error = reason, realm = "server"}) end
+	end})
 end
 
 -- The close relays to the server, so its gather stops too.

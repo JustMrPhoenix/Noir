@@ -105,7 +105,7 @@ end
 
 function PANEL:OnRemove()
 	for id, target in pairs(self.ActiveChannels or {}) do
-		Noir.Environment.CloseRun(id, target)
+		Noir.Environment.CloseRun(id)
 	end
 
 	self.ActiveChannels = {}
@@ -486,6 +486,10 @@ function PANEL:OnCode(code)
 	Noir.Environment.RegisterHandler(function(...)
 		Noir.Utils.ForwardPanelMessage(self, self.Target, identifier, ...)
 	end, id)
+	Noir.OnRunRefused(id, function(reason)
+		self:SetStatus(Format("Refused: %s", reason), Color(150, 0, 0), true)
+		self:AppendAnswer(Format("--[[%s]]", reason))
+	end)
 
 	-- Self runs resolve instantly, so only a remote one needs an in-flight indicator.
 	if self.Target ~= "self" then

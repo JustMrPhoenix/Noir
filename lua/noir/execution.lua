@@ -169,7 +169,20 @@ local FIND_SPECS = {
 -- Parse the REPL output-format and deep-find directives out of the code string onto
 -- the run `data`. A find's term is the next whitespace-delimited token, matched
 -- against the case-preserved code.
-local function parseOutputFlags(code, data)
+-- Flags are matched against the source with string literals blanked out: a run whose
+-- code merely contains the text "--keys" inside a string used to silently change its
+-- own output mode. Line comments are kept, so `return x --full` still works; a long
+-- bracket takes the block-comment form with it, which is no loss. An escaped quote
+-- inside a literal can leave a fragment behind, but a fragment is never valid flag text.
+local function stripStringLiterals(code)
+	code = string.gsub(code, "%[(=*)%[.-%]%1%]", " ")
+	code = string.gsub(code, "\"[^\"\n]*\"", " ")
+	code = string.gsub(code, "'[^'\n]*'", " ")
+	return code
+end
+
+local function parseOutputFlags(rawCode, data)
+	local code = stripStringLiterals(rawCode)
 	local lowerCode = string.lower(code)
 	if string.find(lowerCode, "%-%-full") then data.full = true end
 	if string.find(lowerCode, "%-%-shallow") then data.shallow = true end
@@ -325,6 +338,15 @@ function Noir.SendCode(code, target, identifier, channelId, opts)
 	return channelId
 end
 
+-- A run channel has no deadline of its own -- hooks and timers can keep replying long
+-- after `done` -- so a far-end close carrying a reason is the only way a refusal or a
+-- vanished target ever reaches the run's output surface.
+function Noir.OnRunRefused(channelId, callback)
+	Noir.Network.OnChannelClose(channelId, function(id, _, reason)
+		if reason then callback(reason, id) end
+	end)
+end
+
 -- Run `code` on `target` ("self"/"server"/"shared"/"clients"/a Player) and stream each
 -- reply to onResult{sender, done, returns, channelId}. Returns the run channel id, or
 -- nil on failure; close it with Network.CloseChannel once you're done listening, since
@@ -347,6 +369,12 @@ function Noir.Run(code, target, onResult, identifier, opts)
 				channelId = channelId
 			})
 		end, id, "run")
+	end
+
+	if onResult then
+		Noir.OnRunRefused(id, function(reason, channelId)
+			onResult({done = false, returns = reason, channelId = channelId})
+		end)
 	end
 
 	-- SendCode throws (and logs why) when a remote target is unreachable; tear the

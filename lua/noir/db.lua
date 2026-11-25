@@ -324,8 +324,10 @@ if CLIENT then
 
 		local payload = util.TableToJSON({mode = "query", sql = query})
 		return Noir.Network.Request("dbQuery", target, payload, function(reply)
-			onResult(util.JSONToTable(reply) or {ok = false, error = "no reply from target", rows = {}, columns = {}, rowCount = 0})
-		end)
+			onResult(util.JSONToTable(reply) or {ok = false, error = "malformed reply from target", rows = {}, columns = {}, rowCount = 0})
+		end, {onFail = function(reason)
+			onResult({ok = false, error = reason, rows = {}, columns = {}, rowCount = 0})
+		end})
 	end
 
 	function DB.SendBatch(target, statements, onResult)
@@ -341,8 +343,8 @@ if CLIENT then
 
 		local payload = util.TableToJSON({mode = "batch", statements = statements})
 		return Noir.Network.Request("dbQuery", target, payload, function(reply)
-			onResult(util.JSONToTable(reply) or {ok = false, error = "no reply from target", applied = 0})
-		end)
+			onResult(util.JSONToTable(reply) or {ok = false, error = "malformed reply from target", applied = 0})
+		end, {onFail = function(reason) onResult({ok = false, error = reason, applied = 0}) end})
 	end
 
 	-- `onResult` is optional -- a prefetch just warms the cache.
@@ -369,7 +371,7 @@ if CLIENT then
 		local payload = util.TableToJSON({mode = "schema"})
 		return Noir.Network.Request("dbQuery", target, payload, function(reply)
 			deliver(util.JSONToTable(reply) or {tables = {}})
-		end)
+		end, {onFail = function() deliver({tables = {}}) end})
 	end
 
 	function DB.GetCachedSchema(target)

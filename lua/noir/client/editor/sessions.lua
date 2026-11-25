@@ -101,7 +101,7 @@ function Editor.Session.Close(sessionName, nextActive, noSave)
 	-- then, or until disconnect.
 	if session and session.runChannels then
 		for id, target in pairs(session.runChannels) do
-			Noir.Environment.CloseRun(id, target)
+			Noir.Environment.CloseRun(id)
 		end
 
 		session.runChannels = nil

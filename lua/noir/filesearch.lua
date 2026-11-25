@@ -21,6 +21,8 @@ FileSearch.DEFAULTS = {
 	maxPreviewLen = 400
 }
 
+FileSearch.RemoteTimeout = 300
+
 FileSearch.Jobs = FileSearch.Jobs or {} -- array of live jobs (this realm)
 FileSearch.JobCounter = FileSearch.JobCounter or 0
 FileSearch.ServerJobs = FileSearch.ServerJobs or {} -- server: requestId -> job
@@ -306,9 +308,13 @@ function FileSearch.SendRemote(opts, ctx)
 		maxPreviewLen = opts.maxPreviewLen
 	})
 
+	-- A grep of every Lua file on a loaded server far outruns the default request
+	-- timeout, and only the final reply lands, so this is the whole search's budget.
 	return Noir.Network.Request("fileSearch", "server", payload, function(reply)
 		if ctx.OnRemoteResults then ctx.OnRemoteResults(util.JSONToTable(reply) or {}) end
-	end)
+	end, {timeout = FileSearch.RemoteTimeout, onFail = function(reason)
+		if ctx.OnRemoteResults then ctx.OnRemoteResults({results = {}, completed = false, error = reason}) end
+	end})
 end
 
 -- The close relays to the server, whose close handler cancels the running job.

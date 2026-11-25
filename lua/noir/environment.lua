@@ -7,8 +7,9 @@ function Environment.MakeVars()
 	-- Runs on the SENDER and is networked to the target, so it may only hold plain
 	-- networkable values. The magic search tables are closures and metatables, which
 	-- can't survive that -- UpdateUpvals rebuilds them target-side.
+	if SERVER then return {} end
 	local ply = LocalPlayer()
-	if SERVER or not IsValid(ply) then return {} end
+	if not IsValid(ply) then return {} end
 	local vars = {}
 	vars.me = ply
 	local trace = util.QuickTrace(ply:EyePos(), ply:GetAimVector() * 100000, {ply, ply:GetVehicle()})
@@ -58,9 +59,9 @@ end
 
 -- Call from session/panel teardown, never on a run's `done` -- hooks and timers set
 -- up by the run may still be replying.
-function Environment.CloseRun(channelId, target)
+function Environment.CloseRun(channelId)
 	if not channelId then return end
-	Noir.Network.CloseChannel(channelId, target)
+	Noir.Network.CloseChannel(channelId)
 end
 
 local function runTargetName(target)
@@ -70,8 +71,9 @@ end
 
 -- The script-output streams we're subscribed to, as {id, label, target}. Excludes
 -- non-run channels such as fileSearch.
-function Environment.GetRunChannels()
-	local me = SERVER and Entity(0) or LocalPlayer()
+-- `owner` defaults to this realm itself.
+function Environment.GetRunChannels(owner)
+	local me = owner or (SERVER and Entity(0) or LocalPlayer())
 	local out = {}
 	for id, ch in pairs(Noir.Network.Channels) do
 		if ch.type == "runCode" and ch.opener == me then
@@ -83,18 +85,18 @@ function Environment.GetRunChannels()
 end
 
 -- Scoped to one channelId, so other runs still streaming to the console are untouched.
-function Environment.UnsubscribeRun(channelId)
+function Environment.UnsubscribeRun(channelId, owner)
 	local ch = Noir.Network.Channels[channelId]
 	if not ch or ch.type ~= "runCode" then return false end
-	if ch.opener ~= (SERVER and Entity(0) or LocalPlayer()) then return false end
-	Environment.CloseRun(channelId, ch.target)
+	if ch.opener ~= (owner or (SERVER and Entity(0) or LocalPlayer())) then return false end
+	Environment.CloseRun(channelId)
 	return true
 end
 
-function Environment.UnsubscribeAllRuns()
+function Environment.UnsubscribeAllRuns(owner)
 	local n = 0
-	for _, run in ipairs(Environment.GetRunChannels()) do
-		Environment.CloseRun(run.id, run.target)
+	for _, run in ipairs(Environment.GetRunChannels(owner)) do
+		Environment.CloseRun(run.id)
 		n = n + 1
 	end
 
@@ -158,6 +160,7 @@ end
 -- Update upvalues on server for stuff that is not avalible clientside
 function Environment.UpdateVarsSV(data)
 	local vars = data.vars
+	if not istable(vars) then return end
 	-- Computed here because it's server-only, so `these` stays accurate on a client
 	-- target too.
 	if IsValid(vars.this) then vars.__constrained = constraint.GetAllConstrainedEntities(vars.this) end
@@ -197,10 +200,12 @@ function Environment.MakeEnvTable(upvalues, isolate)
 end
 
 function Environment.CreateContext(runner, channelId, vars)
+	vars = vars or {}
 	local ContextTable = {}
 	ContextTable.ID = channelId
 	ContextTable.Runner = runner
-	ContextTable.RunnerSteamID = runner:SteamID()
+	-- A server-initiated run's runner is Entity(0), which has no SteamID.
+	ContextTable.RunnerSteamID = runner:IsPlayer() and runner:SteamID() or "SERVER"
 	ContextTable.IsolateGlobal = vars.__ISOLATE_GLOBALS or false
 	ContextTable.Upvalues = vars or {}
 	ContextTable.EnvTable = Environment.MakeEnvTable(ContextTable.Upvalues, ContextTable.IsolateGlobal)
@@ -272,9 +277,12 @@ end
 -- `all` closes every run channel we opened.
 concommand.Add("noir_unsubscribe", function(ply, cmd, args)
 	if SERVER and IsValid(ply) and not ply:IsSuperAdmin() then return end
+	-- Only one of the two same-named concommands is reachable, so the server copy has
+	-- to act on the caller's channels rather than its own.
+	local owner = SERVER and IsValid(ply) and ply or nil
 	local id = args[1]
 	if not id or id == "" then
-		local runs = Environment.GetRunChannels()
+		local runs = Environment.GetRunChannels(owner)
 		Noir.Msg("Usage: noir_unsubscribe <channelId|all>\n")
 		if #runs == 0 then
 			Noir.Msg("No active run channels.\n")
@@ -291,9 +299,9 @@ concommand.Add("noir_unsubscribe", function(ply, cmd, args)
 	end
 
 	if string.lower(id) == "all" then
-		local n = Environment.UnsubscribeAllRuns()
+		local n = Environment.UnsubscribeAllRuns(owner)
 		Noir.Msg("Unsubscribed from ", Color(0, 150, 0), tostring(n), Color(255, 255, 255), " run channel(s).\n")
-	elseif Environment.UnsubscribeRun(id) then
+	elseif Environment.UnsubscribeRun(id, owner) then
 		Noir.Msg("Unsubscribed from run channel ", Color(0, 120, 205), id, Color(255, 255, 255), ".\n")
 	else
 		Noir.Msg("No such run channel: ", Color(150, 0, 0), tostring(id), Color(255, 255, 255), "\n")

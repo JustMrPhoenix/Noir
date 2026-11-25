@@ -94,6 +94,12 @@ function Editor.Run.Execute(session, target)
 
 	local totalRan = 0
 	local hasError = false
+	Noir.OnRunRefused(id, function(reason, channelId)
+		hasError = true
+		session.runChannels[channelId] = nil
+		Editor.MonacoPanel:SetStatus(Format("Refused by %s: %s", Noir.TargetLabel(target), reason), Color(150, 0, 0), true)
+	end)
+
 	Noir.Environment.RegisterHandler(function(sender, channelId, _, data)
 		totalRan = totalRan + 1
 		local done, returns, ok = Noir.Environment.DecodeRunResult(data)

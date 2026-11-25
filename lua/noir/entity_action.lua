@@ -73,20 +73,11 @@ function EntityAction.Send(opts)
 		params = encodeParams(opts.params)
 	})
 
-	local requestId = Noir.Network.Request("entityAction", target, payload, function(reply)
+	return Noir.Network.Request("entityAction", target, payload, function(reply)
 		if opts.onDone then opts.onDone(util.JSONToTable(reply) or {ok = false, message = "malformed reply"}) end
-	end)
-
-	if not requestId then return end
-	timer.Simple(EntityAction.Timeout, function()
-		if not Noir.Network.IsRequestPending(requestId) then return end
-		Noir.Network.CancelRequest(requestId)
-		if opts.onDone then
-			opts.onDone({ok = false, message = "no answer (needs superadmin, or the target has no Noir)"})
-		end
-	end)
-
-	return requestId
+	end, {timeout = EntityAction.Timeout, onFail = function(reason)
+		if opts.onDone then opts.onDone({ok = false, message = reason}) end
+	end})
 end
 
 -- Responder. Runs on whichever realm the request was addressed to, so an action can

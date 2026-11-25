@@ -9,6 +9,8 @@ Noir.FileBrowse = FileBrowse
 -- Content crosses the wire base64-encoded: a Lua file is not guaranteed to be valid
 -- UTF-8, and util.TableToJSON mangles what isn't.
 FileBrowse.MaxReadSize = 4 * 1024 * 1024
+-- A MaxReadSize reply is ~90 chunks staggered 0.2s apart, well past the default.
+FileBrowse.Timeout = 60
 -- How long a responder may spend proving which child folders are empty, so the tree
 -- can hide their expanders. Partial answers are fine -- an unprobed folder just keeps
 -- its expander -- so this stays a hard time cap rather than a count.
@@ -35,6 +37,19 @@ end
 
 local function joinPath(folder, name)
 	return string.Trim((folder or "") .. "/" .. name, "/")
+end
+
+-- file.Write won't make the folder, and file.CreateDir only makes the leaf.
+local function ensureDir(fileName)
+	local dir = string.GetPathFromFilename(fileName)
+	if not dir or dir == "" then return end
+	local built = ""
+	for _, segment in ipairs(string.Explode("/", string.Trim(dir, "/"))) do
+		if segment ~= "" then
+			built = built == "" and segment or (built .. "/" .. segment)
+			if not file.IsDir(built, "DATA") then file.CreateDir(built) end
+		end
+	end
 end
 
 -- file.Exists disagrees with file.Open on mounted content (a base lua/ file reads
@@ -141,6 +156,7 @@ function FileBrowse.DoWrite(req)
 
 	local content = util.Base64Decode(req.content or "")
 	if content == nil then return {ok = false, error = "malformed payload"} end
+	ensureDir(req.fileName)
 	file.Write(req.fileName, content)
 	local size = openSize("DATA", req.fileName)
 	if not size then return {ok = false, error = "write failed"} end
@@ -192,8 +208,8 @@ function FileBrowse.Send(realm, req, onResult)
 	end
 
 	return Noir.Network.Request("fileBrowse", realm, util.TableToJSON(req), function(reply)
-		onResult(util.JSONToTable(reply) or {ok = false, error = "no reply from target"})
-	end)
+		onResult(util.JSONToTable(reply) or {ok = false, error = "malformed reply from target"})
+	end, {timeout = FileBrowse.Timeout, onFail = function(reason) onResult({ok = false, error = reason}) end})
 end
 
 function FileBrowse.List(realm, pathID, folder, wildcard, showFiles, onResult)
