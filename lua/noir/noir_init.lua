@@ -77,11 +77,6 @@ local function loadModule(path)
 end
 
 function Noir.Load()
-	if CLIENT and not (BRANCH ~= "dev" and BRANCH ~= "unknown") then
-		print("[Noir] Please install chromium to use Noir lua editor")
-		return
-	end
-
 	if CLIENT and not file.Exists(Noir.STORAGE_PATH, "DATA") then file.CreateDir(Noir.STORAGE_PATH) end
 	require("luacheck")
 	loadModule("logging.lua")
